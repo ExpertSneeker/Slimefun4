@@ -14,10 +14,12 @@ import io.github.thebusybiscuit.slimefun4.core.attributes.RecipeDisplayItem;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import io.github.thebusybiscuit.slimefun4.implementation.SlimefunItems;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
+import io.github.thebusybiscuit.slimefun4.utils.compatibility.VersionedEnchantment;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -27,10 +29,15 @@ import me.mrCookieSlime.Slimefun.Objects.SlimefunItem.abstractItems.MachineRecip
 import me.mrCookieSlime.Slimefun.Objects.handlers.BlockTicker;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.apache.commons.lang.Validate;
+import org.bukkit.ChatColor;
+import org.bukkit.DyeColor;
 import org.bukkit.Material;
+import org.bukkit.Sound;
 import org.bukkit.block.Block;
 import org.bukkit.entity.*;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.Damageable;
+import org.bukkit.inventory.meta.ItemMeta;
 
 /**
  * The {@link ProduceCollector} allows you to collect produce from animals.
@@ -42,8 +49,14 @@ import org.bukkit.inventory.ItemStack;
  */
 public class ProduceCollector extends AContainer implements RecipeDisplayItem {
 
+    // 附属（DynaTech）物品：运行时按 ID 查找，未安装时这两条配方不生效
+    private static final String DYNATECH_GHOSTLY_ESSENCE = "DYNATECH_GHOSTLY_ESSENCE";
+    private static final String DYNATECH_VEX_GEM = "DYNATECH_VEX_GEM";
+    private static final String NEED_VEX_OR_EVOKER = "&f需要 &b恼鬼 &f或 &b唤魔者 &f在附近";
+
     private final ItemSetting<Integer> range = new IntRangeSetting(this, "range", 1, 2, 32);
     private final Set<AnimalProduce> animalProduces = new HashSet<>();
+    private boolean addonProduceRegistered;
 
     @ParametersAreNonnullByDefault
     public ProduceCollector(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe) {
@@ -232,6 +245,112 @@ public class ProduceCollector extends AContainer implements RecipeDisplayItem {
                 return false;
             }
         }));
+        // 剪刀 羊毛：颜色与附近的羊相同，每次 1~3 个；只扣剪刀耐久，羊不会变秃（见 shearSheep）
+        addProduce(new AnimalProduce(new ItemStack(Material.SHEARS), new ItemStack(Material.WHITE_WOOL), n -> {
+            if (n instanceof Sheep sheep) {
+                return sheep.isAdult() && !sheep.isDead();
+            } else {
+                return false;
+            }
+        }));
+    }
+
+    private static boolean isVexOrEvoker(@Nonnull LivingEntity n) {
+        return (n instanceof Vex || n instanceof Evoker) && !n.isDead();
+    }
+
+    /**
+     * 幻翼膜 → 幽灵精华、合成蓝宝石 → 恼鬼宝石（附近有恼鬼或唤魔者）。
+     * 这两个产物来自 DynaTech，附属在本体之后才注册，所以首次用到时再按 ID 查找并加入。
+     */
+    private void registerAddonProduce() {
+        if (addonProduceRegistered) {
+            return;
+        }
+
+        SlimefunItem essence = SlimefunItem.getById(DYNATECH_GHOSTLY_ESSENCE);
+        SlimefunItem vexGem = SlimefunItem.getById(DYNATECH_VEX_GEM);
+
+        if (essence == null || vexGem == null) {
+            return;
+        }
+
+        addonProduceRegistered = true;
+        addProduce(new AnimalProduce(
+                new ItemStack(Material.PHANTOM_MEMBRANE, 4),
+                essence.getItem().clone(),
+                ProduceCollector::isVexOrEvoker));
+        addProduce(new AnimalProduce(
+                new ItemStack(SlimefunItems.SYNTHETIC_SAPPHIRE),
+                vexGem.getItem().clone(),
+                ProduceCollector::isVexOrEvoker));
+    }
+
+    /**
+     * 剪刀配方：随机挑一只附近的成年羊，产出它颜色的羊毛 1~3 个；扣剪刀 1 点耐久（耐久附魔按原版概率免扣），
+     * 耐久用完剪刀损坏。只接受原版剪刀，不接受以剪刀为材质的粘液物品。
+     */
+    @Nullable private MachineRecipe shearSheep(BlockMenu inv, int slot, @Nullable ItemStack item, AnimalProduce produce) {
+        if (item == null || item.getType() != Material.SHEARS || SlimefunItem.getByItem(item) != null) {
+            return null;
+        }
+
+        Block b = inv.getBlock();
+        int radius = range.getValue();
+        List<Entity> sheep = new ArrayList<>(b.getWorld()
+                .getNearbyEntities(b.getLocation(), radius, radius, radius, n -> isValidAnimal(n, produce)));
+
+        if (sheep.isEmpty()) {
+            return null;
+        }
+
+        Entity chosen = sheep.get(ThreadLocalRandom.current().nextInt(sheep.size()));
+        DyeColor color = ((Sheep) chosen).getColor();
+        Material wool = Material.matchMaterial((color == null ? DyeColor.WHITE : color).name() + "_WOOL");
+
+        if (wool == null) {
+            wool = Material.WHITE_WOOL;
+        }
+
+        ItemStack output = new ItemStack(wool, 1 + ThreadLocalRandom.current().nextInt(3));
+
+        if (!Slimefun.getItemStackService()
+                .fits(inv.toInventory(), output, InventoryContext.MACHINE_OUTPUT, getOutputSlots())) {
+            return null;
+        }
+
+        damageShears(inv, slot, item);
+        return new MachineRecipe(5, new ItemStack[] {new ItemStack(Material.SHEARS)}, new ItemStack[] {output});
+    }
+
+    private void damageShears(BlockMenu inv, int slot, ItemStack item) {
+        ItemMeta meta = item.getItemMeta();
+
+        if (!(meta instanceof Damageable damageable) || meta.isUnbreakable()) {
+            return;
+        }
+
+        int unbreaking = item.getEnchantmentLevel(VersionedEnchantment.UNBREAKING);
+
+        if (unbreaking > 0 && ThreadLocalRandom.current().nextInt(unbreaking + 1) != 0) {
+            return;
+        }
+
+        int max = damageable.hasMaxDamage()
+                ? damageable.getMaxDamage()
+                : item.getType().getMaxDurability();
+        int damage = damageable.getDamage() + 1;
+
+        if (damage >= max) {
+            inv.replaceExistingItem(slot, null);
+            Block b = inv.getBlock();
+            b.getWorld().playSound(b.getLocation(), Sound.ENTITY_ITEM_BREAK, 1, 1);
+            return;
+        }
+
+        damageable.setDamage(damage);
+        item.setItemMeta(meta);
+        inv.replaceExistingItem(slot, item);
     }
 
     /**
@@ -358,14 +477,49 @@ public class ProduceCollector extends AContainer implements RecipeDisplayItem {
         displayRecipes.add(egg);
         displayRecipes.add(new ItemStack(Material.CHICKEN));
 
+        displayRecipes.add(
+                new CustomItemStack(Material.SHEARS, null, "&f需要 &b绵羊 &f在附近", "&f每次扣剪刀 1 点耐久，不消耗剪刀", "&f绵羊不会被剪秃"));
+        displayRecipes.add(new CustomItemStack(Material.WHITE_WOOL, null, "&f颜色与绵羊相同", "&f每次 1~3 个"));
+
+        SlimefunItem essence = SlimefunItem.getById(DYNATECH_GHOSTLY_ESSENCE);
+        SlimefunItem vexGem = SlimefunItem.getById(DYNATECH_VEX_GEM);
+
+        if (essence != null && vexGem != null) {
+            ItemStack membrane = new CustomItemStack(Material.PHANTOM_MEMBRANE, null, NEED_VEX_OR_EVOKER);
+            membrane.setAmount(4);
+            displayRecipes.add(membrane);
+            displayRecipes.add(essence.getItem().clone());
+
+            ItemStack sapphire = new ItemStack(SlimefunItems.SYNTHETIC_SAPPHIRE);
+            ItemMeta meta = sapphire.getItemMeta();
+            List<String> lore = meta.hasLore() ? new ArrayList<>(meta.getLore()) : new ArrayList<>();
+            lore.add(ChatColor.translateAlternateColorCodes('&', NEED_VEX_OR_EVOKER));
+            meta.setLore(lore);
+            sapphire.setItemMeta(meta);
+            displayRecipes.add(sapphire);
+            displayRecipes.add(vexGem.getItem().clone());
+        }
+
         return displayRecipes;
     }
 
     @Override
     protected @Nullable MachineRecipe findNextRecipe(@Nonnull BlockMenu inv) {
+        registerAddonProduce();
+
         for (int slot : getInputSlots()) {
             for (AnimalProduce produce : animalProduces) {
                 ItemStack item = inv.getItemInSlot(slot);
+
+                if (produce.getInput()[0].getType() == Material.SHEARS) {
+                    MachineRecipe wool = shearSheep(inv, slot, item, produce);
+
+                    if (wool != null) {
+                        return wool;
+                    }
+
+                    continue;
+                }
 
                 if (!SlimefunUtils.isItemSimilar(item, produce.getInput()[0], true, true)
                         || !Slimefun.getItemStackService()
