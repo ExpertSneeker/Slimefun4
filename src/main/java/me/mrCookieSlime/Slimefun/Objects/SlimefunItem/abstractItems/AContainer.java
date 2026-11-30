@@ -425,6 +425,11 @@ public abstract class AContainer extends SlimefunItem
         }
     }
 
+    /** Recipes with a dedicated processor remain visible to the guide and integrations. */
+    protected boolean usesDefaultProcessor(MachineRecipe recipe) {
+        return true;
+    }
+
     protected MachineRecipe findNextRecipe(BlockMenu inv) {
         Map<Integer, ItemStack> inventory = new HashMap<>();
 
@@ -439,6 +444,7 @@ public abstract class AContainer extends SlimefunItem
         Map<Integer, Integer> found = new HashMap<>();
 
         for (MachineRecipe recipe : recipes) {
+            if (!usesDefaultProcessor(recipe)) continue;
             for (ItemStack input : recipe.getInput()) {
                 for (int slot : getInputSlots()) {
                     if (Slimefun.getItemStackService()

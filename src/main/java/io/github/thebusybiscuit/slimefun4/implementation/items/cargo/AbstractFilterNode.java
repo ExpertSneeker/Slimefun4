@@ -60,11 +60,15 @@ abstract class AbstractFilterNode extends AbstractCargoNode {
             public void onBlockBreak(@Nonnull Block b) {
                 BlockMenu inv = StorageCacheUtils.getMenu(b.getLocation());
 
-                if (inv != null) {
+                if (inv != null && dropsFilterItems()) {
                     inv.dropItems(b.getLocation(), SLOTS);
                 }
             }
         };
+    }
+
+    protected boolean dropsFilterItems() {
+        return true;
     }
 
     @Nonnull

@@ -34,7 +34,7 @@ class ItemFilter implements Predicate<ItemStack> {
 
     /**
      * Our {@link List} of items to check against, might be empty.
-     * This has a maximum capacity of 9.
+     * Stock nodes use nine slots; addons may expose larger filters.
      */
     private final List<ItemStackWrapper> items = new ArrayList<>(9);
 
@@ -51,6 +51,8 @@ class ItemFilter implements Predicate<ItemStack> {
      * Whether we should also compare the lore.
      */
     private boolean checkLore;
+
+    private Predicate<ItemStack> sampleMatcher;
 
     /**
      * If an {@link ItemFilter} is marked as dirty / outdated, then it will be updated
@@ -116,10 +118,10 @@ class ItemFilter implements Predicate<ItemStack> {
                     // Node does not have a filter, allow everything
                     clear(true);
                 } else {
-                    int[] slots = CargoUtils.getFilteringSlots();
+                    int[] slots = node.getFilterSlots();
                     int inventorySize = menu.toInventory().getSize();
 
-                    if (inventorySize < slots[slots.length - 1]) {
+                    if (java.util.Arrays.stream(slots).anyMatch(slot -> slot < 0 || slot >= inventorySize)) {
                         /*
                          * Related to #2876
                          * The reason was a missing negation int he filtering statement above.
@@ -144,6 +146,7 @@ class ItemFilter implements Predicate<ItemStack> {
                             this.items.add(ItemStackWrapper.wrap(stack));
                         }
                     }
+                    sampleMatcher = node.compileFilter(this.items, this.checkLore);
                 }
             } catch (Exception | LinkageError x) {
                 item.error("Something went wrong while updating the ItemFilter for this cargo node.", x);
@@ -160,6 +163,7 @@ class ItemFilter implements Predicate<ItemStack> {
      * @param rejectOnMatch Whether the item should be rejected on matches
      */
     private void clear(boolean rejectOnMatch) {
+        sampleMatcher = null;
         this.items.clear();
         this.checkLore = false;
         this.rejectOnMatch = rejectOnMatch;
@@ -195,6 +199,8 @@ class ItemFilter implements Predicate<ItemStack> {
         if (items.isEmpty()) {
             return rejectOnMatch;
         }
+
+        if (sampleMatcher != null) return sampleMatcher.test(item) != rejectOnMatch;
 
         // The amount of potential matches with that item.
         int potentialMatches = 0;

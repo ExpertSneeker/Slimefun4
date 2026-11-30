@@ -98,7 +98,7 @@ public class CargoNet extends AbstractItemNetwork implements HologramOwner {
             case "CARGO_MANAGER" -> NetworkComponent.REGULATOR;
             case "CARGO_NODE" -> NetworkComponent.CONNECTOR;
             case "CARGO_NODE_INPUT", "CARGO_NODE_OUTPUT", "CARGO_NODE_OUTPUT_ADVANCED" -> NetworkComponent.TERMINUS;
-            default -> null;
+            default -> isExtensionOutput(data.getSfId()) ? NetworkComponent.TERMINUS : null;
         };
     }
 
@@ -116,9 +116,16 @@ public class CargoNet extends AbstractItemNetwork implements HologramOwner {
             switch (data.getSfId()) {
                 case "CARGO_NODE_INPUT" -> inputNodes.add(l);
                 case "CARGO_NODE_OUTPUT", "CARGO_NODE_OUTPUT_ADVANCED" -> outputNodes.add(l);
-                default -> {}
+                default -> {
+                    if (isExtensionOutput(data.getSfId())) outputNodes.add(l);
+                }
             }
         }
+    }
+
+    private static boolean isExtensionOutput(String id) {
+        return io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem.getById(id)
+                instanceof io.github.thebusybiscuit.slimefun4.implementation.items.cargo.AdvancedCargoOutputNode;
     }
 
     public void tick(@Nonnull Block b, SlimefunBlockData blockData) {

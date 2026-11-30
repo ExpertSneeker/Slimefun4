@@ -7,7 +7,7 @@ import org.bukkit.block.Block;
 /**
  * This interface marks a {@link SlimefunItem} as a {@link CargoNode}.
  * <p>
- * Do not implement this interface yourself, it will not have any effect.
+ * Filter layouts can be customized by subclasses of AdvancedCargoOutputNode.
  *
  * @author TheBusyBiscuit
  *
@@ -30,4 +30,13 @@ public interface CargoNode {
      * @return Whether this {@link CargoNode} can filter items
      */
     boolean hasItemFilter();
+
+    default int[] getFilterSlots() {
+        return AbstractFilterNode.SLOTS.clone();
+    }
+    /** Optionally compile a node-specific matcher once when its configuration changes. */
+    default java.util.function.Predicate<org.bukkit.inventory.ItemStack> compileFilter(
+            java.util.List<? extends org.bukkit.inventory.ItemStack> samples, boolean matchLore) {
+        return null;
+    }
 }
