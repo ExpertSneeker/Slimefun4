@@ -9,6 +9,7 @@ import io.github.thebusybiscuit.slimefun4.api.network.NetworkComponent;
 import io.github.thebusybiscuit.slimefun4.core.attributes.EnergyNetComponent;
 import io.github.thebusybiscuit.slimefun4.core.attributes.EnergyNetProvider;
 import io.github.thebusybiscuit.slimefun4.core.attributes.HologramOwner;
+import io.github.thebusybiscuit.slimefun4.core.attributes.ManagedCapacitor;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import io.github.thebusybiscuit.slimefun4.implementation.SlimefunItems;
 import io.github.thebusybiscuit.slimefun4.utils.NumberUtils;
@@ -45,6 +46,7 @@ public class EnergyNet extends Network implements HologramOwner {
 
     private final Map<Location, EnergyNetProvider> generators = new HashMap<>();
     private final Map<Location, EnergyNetComponent> capacitors = new HashMap<>();
+    private final Map<Location, ManagedCapacitor> managedCapacitors = new HashMap<>();
     private final Map<Location, EnergyNetComponent> consumers = new HashMap<>();
 
     protected EnergyNet(@Nonnull Location l) {
@@ -120,6 +122,7 @@ public class EnergyNet extends Network implements HologramOwner {
             switch (component.getEnergyComponentType()) {
                 case CAPACITOR:
                     capacitors.put(l, component);
+                    if (component instanceof ManagedCapacitor box) managedCapacitors.put(l, box);
                     break;
                 case CONSUMER:
                     consumers.put(l, component);
@@ -157,6 +160,7 @@ public class EnergyNet extends Network implements HologramOwner {
                 long supply = NumberUtils.flowSafeAddition(generatorsSupply, capacitorsSupply);
                 long remainingEnergy = supply;
                 long demand = 0;
+                long withdrawn = 0;
 
                 for (Map.Entry<Location, EnergyNetComponent> entry : consumers.entrySet()) {
                     Location loc = entry.getKey();
@@ -182,28 +186,36 @@ public class EnergyNet extends Network implements HologramOwner {
                         continue;
                     }
 
-                    long capacity = component.getCapacityLong();
-                    long charge = component.getChargeLong(loc);
+                    synchronized (data) {
+                        long capacity = component.getCapacityLong(loc);
+                        long charge = component.getChargeLong(loc);
 
-                    if (charge < capacity) {
-                        long availableSpace = capacity - charge;
-                        demand = NumberUtils.flowSafeAddition(demand, availableSpace);
+                        if (charge < capacity) {
+                            long availableSpace = capacity - charge;
+                            demand = NumberUtils.flowSafeAddition(demand, availableSpace);
 
-                        if (remainingEnergy > 0) {
-                            if (remainingEnergy > availableSpace) {
-                                component.setCharge(loc, capacity);
-                                remainingEnergy -= availableSpace;
-                            } else {
-                                long curCharge = NumberUtils.flowSafeAddition(charge, remainingEnergy);
-                                component.setCharge(loc, (long) curCharge);
+                            if (remainingEnergy < availableSpace) {
+                                long provided = transferManaged(availableSpace - remainingEnergy, false);
+                                withdrawn += provided;
+                                remainingEnergy += provided;
+                            }
 
-                                remainingEnergy = 0;
+                            if (remainingEnergy > 0) {
+                                if (remainingEnergy > availableSpace) {
+                                    component.setCharge(loc, capacity);
+                                    remainingEnergy -= availableSpace;
+                                } else {
+                                    long curCharge = NumberUtils.flowSafeAddition(charge, remainingEnergy);
+                                    component.setCharge(loc, (long) curCharge);
+
+                                    remainingEnergy = 0;
+                                }
                             }
                         }
                     }
                 }
                 storeRemainingEnergy(remainingEnergy);
-                updateHologram(blockData, supply, demand);
+                updateHologram(blockData, NumberUtils.flowSafeAddition(supply, withdrawn), demand);
             }
         } finally {
             // We have subtracted the timings from Generators, so they do not show up twice.
@@ -223,8 +235,11 @@ public class EnergyNet extends Network implements HologramOwner {
 
             EnergyNetComponent component = entry.getValue();
 
+            if (component instanceof ManagedCapacitor) {
+                continue;
+            }
             if (remainingEnergy > 0) {
-                long capacity = component.getCapacityLong();
+                long capacity = component.getCapacityLong(loc);
 
                 if (remainingEnergy > capacity) {
                     component.setCharge(loc, (long) capacity);
@@ -238,6 +253,8 @@ public class EnergyNet extends Network implements HologramOwner {
             }
         }
 
+        if (remainingEnergy > 0) remainingEnergy -= transferManaged(remainingEnergy, true);
+
         for (Map.Entry<Location, EnergyNetProvider> entry : generators.entrySet()) {
             Location loc = entry.getKey();
 
@@ -247,7 +264,7 @@ public class EnergyNet extends Network implements HologramOwner {
             }
 
             EnergyNetProvider component = entry.getValue();
-            long capacity = component.getCapacityLong();
+            long capacity = component.getCapacityLong(loc);
 
             if (remainingEnergy > 0) {
                 if (remainingEnergy > capacity) {
@@ -261,6 +278,22 @@ public class EnergyNet extends Network implements HologramOwner {
                 component.setCharge(loc, 0L);
             }
         }
+    }
+
+    private long transferManaged(long amount, boolean charging) {
+        long remaining = amount;
+        for (var entry : managedCapacitors.entrySet()) {
+            if (remaining == 0) break;
+            var box = entry.getValue();
+            var data = StorageCacheUtils.getBlock(entry.getKey());
+            if (data == null
+                    || !data.isDataLoaded()
+                    || data.isPendingRemove()
+                    || SlimefunItem.getById(data.getSfId()) != box) continue;
+            long moved = charging ? box.deposit(data, remaining) : box.withdraw(data, remaining);
+            remaining -= moved;
+        }
+        return amount - remaining;
     }
 
     private long tickAllGenerators(@Nonnull LongConsumer timings) {
@@ -331,7 +364,9 @@ public class EnergyNet extends Network implements HologramOwner {
         long supply = 0;
 
         for (Map.Entry<Location, EnergyNetComponent> entry : capacitors.entrySet()) {
-            supply = NumberUtils.flowSafeAddition(supply, entry.getValue().getChargeLong(entry.getKey()));
+            if (!(entry.getValue() instanceof ManagedCapacitor)) {
+                supply = NumberUtils.flowSafeAddition(supply, entry.getValue().getChargeLong(entry.getKey()));
+            }
         }
 
         return supply;

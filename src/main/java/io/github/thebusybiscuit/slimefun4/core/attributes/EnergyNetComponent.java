@@ -57,6 +57,11 @@ public interface EnergyNetComponent extends ItemAttribute {
     @Deprecated
     int getCapacity();
 
+    /** Capacity of this particular block. Fixed-capacity components retain their legacy value. */
+    default long getCapacityLong(@Nonnull Location location) {
+        return getCapacityLong();
+    }
+
     /**
      * This returns whether this {@link EnergyNetComponent} can hold energy charges.
      * It returns true if {@link #getCapacity()} returns a number greater than zero.
@@ -187,7 +192,7 @@ public interface EnergyNetComponent extends ItemAttribute {
         Validate.isTrue(charge >= 0, "You can only set a charge of zero or more!");
 
         try {
-            long capacity = getCapacity();
+            long capacity = getCapacityLong(l);
 
             // This method only makes sense if we can actually store energy
             if (capacity > 0) {
@@ -236,7 +241,7 @@ public interface EnergyNetComponent extends ItemAttribute {
         Validate.isTrue(charge > 0, "You can only add a positive charge!");
 
         try {
-            long capacity = getCapacityLong();
+            long capacity = getCapacityLong(l);
 
             // This method only makes sense if we can actually store energy
             if (capacity > 0) {
@@ -275,7 +280,7 @@ public interface EnergyNetComponent extends ItemAttribute {
         Validate.isTrue(charge > 0, "The charge to remove must be greater than zero!");
 
         try {
-            long capacity = getCapacityLong();
+            long capacity = getCapacityLong(l);
 
             // This method only makes sense if we can actually store energy
             if (capacity > 0) {

@@ -45,7 +45,7 @@ public class Multimeter extends SimpleSlimefunItem<ItemUseHandler> {
 
                     Location l = e.getClickedBlock().get().getLocation();
                     String stored = NumberUtils.getCompactDouble(component.getChargeLong(l)) + " J";
-                    String capacity = NumberUtils.getCompactDouble(component.getCapacityLong()) + " J";
+                    String capacity = NumberUtils.getCompactDouble(component.getCapacityLong(l)) + " J";
 
                     Player p = e.getPlayer();
                     p.sendMessage("");
