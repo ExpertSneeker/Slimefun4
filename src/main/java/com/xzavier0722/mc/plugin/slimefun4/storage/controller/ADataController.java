@@ -206,7 +206,7 @@ public abstract class ADataController {
             queuedTask = new QueuedWriteTask() {
                 @Override
                 protected void onSuccess() {
-                    scheduledWriteTasks.remove(scopeToUse);
+                    scheduledWriteTasks.remove(scopeToUse, this);
                 }
 
                 @Override
