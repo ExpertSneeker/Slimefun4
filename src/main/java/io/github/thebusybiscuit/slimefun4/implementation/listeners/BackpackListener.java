@@ -1,6 +1,7 @@
 package io.github.thebusybiscuit.slimefun4.implementation.listeners;
 
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
+import io.github.thebusybiscuit.slimefun4.api.player.BackpackReservations;
 import io.github.thebusybiscuit.slimefun4.api.player.PlayerBackpack;
 import io.github.thebusybiscuit.slimefun4.api.player.PlayerProfile;
 import io.github.thebusybiscuit.slimefun4.core.services.sounds.SoundEffect;
@@ -265,7 +266,7 @@ public class BackpackListener implements Listener {
                                 return;
                             }
                             // Check if the backpack item contains invalid backpack data
-                            if (bp == null || bp.isInvalid()) {
+                            if (bp == null || bp.isInvalid() || BackpackReservations.isHeld(bp.getUniqueId())) {
                                 return;
                             }
                             // Check if someone else is currently viewing this backpack

@@ -126,7 +126,7 @@ public class ProfileDataController extends ADataController {
         return CompletableFuture.supplyAsync(() -> getBackpack(owner, num), readExecutor);
     }
 
-    @Nullable public PlayerBackpack getBackpack(OfflinePlayer owner, int num) {
+    @Nullable public synchronized PlayerBackpack getBackpack(OfflinePlayer owner, int num) {
         checkDestroy();
         var uuid = owner.getUniqueId().toString();
         var re = backpackCache.get(uuid, num);
@@ -170,7 +170,7 @@ public class ProfileDataController extends ADataController {
         return CompletableFuture.supplyAsync(() -> getBackpack(uuid), readExecutor);
     }
 
-    @Nullable public PlayerBackpack getBackpack(String uuid) {
+    @Nullable public synchronized PlayerBackpack getBackpack(String uuid) {
         checkDestroy();
         var re = backpackCache.get(uuid);
         if (re != null) {
@@ -356,17 +356,70 @@ public class ProfileDataController extends ADataController {
     }
 
     public void saveBackpackInventory(@Nonnull PlayerBackpack bp) {
-        // avoid asynchronous save
         synchronized (bp) {
-            Set<Integer> slots = bp.getSnapshot().getChangedSlots(bp.getInventory());
+            saveBackpackSlots(bp, bp.getSnapshot().getChangedSlots(bp.getInventory()));
+        }
+    }
+
+    public boolean hasPendingBackpackWrites(PlayerBackpack bp) {
+        if (hasScheduledWrite(new UUIDKey(DataScope.NONE, bp.getOwner().getUniqueId()))) return true;
+        for (int i = 0; i < bp.getSize(); i++) {
+            if (hasScheduledWrite(backpackSlotKey(bp.getUniqueId().toString(), i))) return true;
+        }
+        return false;
+    }
+
+    public ItemStack[] readSavedBackpack(PlayerBackpack bp) {
+        String id = bp.getUniqueId().toString();
+        var header = new RecordKey(DataScope.BACKPACK_PROFILE);
+        header.addCondition(FieldKey.BACKPACK_ID, id);
+        header.addField(FieldKey.PLAYER_UUID);
+        header.addField(FieldKey.BACKPACK_SIZE);
+        var rows = getData(header);
+        if (rows.size() != 1
+                || !bp.getOwner()
+                        .getUniqueId()
+                        .toString()
+                        .equals(rows.getFirst().get(FieldKey.PLAYER_UUID))
+                || bp.getSize() != rows.getFirst().getInt(FieldKey.BACKPACK_SIZE)) {
+            throw new IllegalStateException("背包归属、容量或持久记录尚未核实。");
+        }
+        var key = new RecordKey(DataScope.BACKPACK_INVENTORY);
+        key.addCondition(FieldKey.BACKPACK_ID, id);
+        key.addField(FieldKey.INVENTORY_SLOT);
+        key.addField(FieldKey.INVENTORY_ITEM);
+        var entries = new ItemStack[bp.getSize()];
+        for (var row : getData(key)) {
+            int slot = row.getInt(FieldKey.INVENTORY_SLOT);
+            ItemStack item = row.getItemStack(FieldKey.INVENTORY_ITEM);
+            if (slot < 0
+                    || slot >= entries.length
+                    || entries[slot] != null
+                    || item == null
+                    || item.getType().isAir()
+                    || item.getAmount() <= 0) {
+                throw new IllegalStateException("背包含有无法核实的存货。");
+            }
+            entries[slot] = item;
+        }
+        return entries;
+    }
+
+    private RecordKey backpackSlotKey(String id, int slot) {
+        var key = new RecordKey(DataScope.BACKPACK_INVENTORY);
+        key.addCondition(FieldKey.BACKPACK_ID, id);
+        key.addCondition(FieldKey.INVENTORY_SLOT, slot + "");
+        key.addField(FieldKey.INVENTORY_ITEM);
+        return key;
+    }
+
+    public void saveBackpackSlots(PlayerBackpack bp, Set<Integer> slots) {
+        synchronized (bp) {
             bp.refreshSnapshot();
             var id = bp.getUniqueId().toString();
             var inv = bp.getInventory();
             slots.forEach(slot -> {
-                var key = new RecordKey(DataScope.BACKPACK_INVENTORY);
-                key.addCondition(FieldKey.BACKPACK_ID, id);
-                key.addCondition(FieldKey.INVENTORY_SLOT, slot + "");
-                key.addField(FieldKey.INVENTORY_ITEM);
+                var key = backpackSlotKey(id, slot);
                 var is = inv.getItem(slot);
                 if (is == null) {
                     scheduleDeleteTask(new UUIDKey(DataScope.NONE, bp.getOwner().getUniqueId()), key, false);
@@ -453,7 +506,9 @@ public class ProfileDataController extends ADataController {
                     return;
                 }
 
-                backpackCache.invalidate(pUuid);
+                synchronized (ProfileDataController.this) {
+                    backpackCache.invalidate(pUuid);
+                }
             }
         };
         invalidingBackpackTasks.put(pUuid, task);

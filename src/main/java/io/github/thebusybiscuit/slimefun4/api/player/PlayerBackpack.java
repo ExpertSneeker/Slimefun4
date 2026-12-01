@@ -50,7 +50,7 @@ public class PlayerBackpack extends SlimefunInventoryHolder {
     private final int id;
     private String name;
     private int size;
-    private boolean isInvalid = false;
+    private volatile boolean isInvalid = false;
     // This snapshot holds the inventory's last save content , it should be recreated after each save by using
     // PlayerBackpack#refreshSnapshot
     @Nonnull
@@ -71,9 +71,7 @@ public class PlayerBackpack extends SlimefunInventoryHolder {
                     .getBackpackAsync(bUuid.get())
                     .thenAcceptAsync(
                             (result) -> {
-                                if (result != null) {
-                                    callback.accept(result);
-                                }
+                                if (result != null) result.useWhenAvailable(callback);
                             },
                             executor);
             return;
@@ -101,16 +99,25 @@ public class PlayerBackpack extends SlimefunInventoryHolder {
                     .thenAcceptAsync(
                             (result) -> {
                                 if (result != null) {
-                                    var meta = item.getItemMeta();
-                                    meta.getPersistentDataContainer()
-                                            .set(KEY_BACKPACK_UUID, PersistentDataType.STRING, result.uuid.toString());
-                                    item.setItemMeta(meta);
-                                    // TODO: upgrade lore
-                                    callback.accept(result);
+                                    result.useWhenAvailable(available -> {
+                                        var meta = item.getItemMeta();
+                                        meta.getPersistentDataContainer()
+                                                .set(
+                                                        KEY_BACKPACK_UUID,
+                                                        PersistentDataType.STRING,
+                                                        result.uuid.toString());
+                                        item.setItemMeta(meta);
+                                        // TODO: upgrade lore
+                                        callback.accept(available);
+                                    });
                                 }
                             },
                             executor);
         }
+    }
+
+    private synchronized void useWhenAvailable(Consumer<PlayerBackpack> action) {
+        if (!isInvalid && !BackpackReservations.isHeld(uuid)) action.accept(this);
     }
 
     public static CompletableFuture<PlayerBackpack> getAsync(ItemStack item) {
@@ -310,7 +317,7 @@ public class PlayerBackpack extends SlimefunInventoryHolder {
      * @param p The player who this Backpack will be shown to
      */
     public void open(Player p) {
-        if (isInvalid) {
+        if (isInvalid || BackpackReservations.isHeld(uuid)) {
             return;
         }
 

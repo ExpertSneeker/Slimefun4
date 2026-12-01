@@ -169,6 +169,10 @@ public abstract class ADataController {
         dataAdapter = null;
     }
 
+    protected boolean hasScheduledWrite(ScopeKey key) {
+        return scheduledWriteTasks.containsKey(key);
+    }
+
     protected void scheduleDeleteTask(ScopeKey scopeKey, RecordKey key, boolean forceScopeKey) {
         scheduleWriteTask(
                 scopeKey,

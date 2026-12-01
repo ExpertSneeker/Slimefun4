@@ -5,6 +5,7 @@ import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.items.virtual.VirtualItemHandler.ConsumeContext;
+import io.github.thebusybiscuit.slimefun4.api.player.BackpackReservations;
 import io.github.thebusybiscuit.slimefun4.api.player.PlayerBackpack;
 import io.github.thebusybiscuit.slimefun4.core.multiblocks.MultiBlockMachine;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
@@ -96,6 +97,7 @@ abstract class AbstractCraftingTable extends MultiBlockMachine {
                 .thenAcceptAsync(
                         (result) -> {
                             if (result != null) {
+                                if (result.isInvalid() || BackpackReservations.isHeld(result.getUniqueId())) return;
                                 result.setSize(size);
                                 PlayerBackpack.bindItem(output, result);
                             }

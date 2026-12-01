@@ -4,6 +4,7 @@ import io.github.bakedlibs.dough.protection.Interaction;
 import io.github.thebusybiscuit.slimefun4.api.events.MultiBlockCraftEvent;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.virtual.VirtualItemHandler.InventoryContext;
+import io.github.thebusybiscuit.slimefun4.api.player.BackpackReservations;
 import io.github.thebusybiscuit.slimefun4.api.player.PlayerBackpack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.multiblocks.MultiBlockMachine;
@@ -145,6 +146,9 @@ final class ManualMachineBatch {
                                 (record, error) -> {
                                     try {
                                         if (error == null
+                                                && (record == null
+                                                        || (!record.isInvalid()
+                                                                && !BackpackReservations.isHeld(record.getUniqueId())))
                                                 && usable()
                                                 && dispenser.getState(false) instanceof Dispenser current
                                                 && original.equals(originalBackpack(current.getInventory()))
