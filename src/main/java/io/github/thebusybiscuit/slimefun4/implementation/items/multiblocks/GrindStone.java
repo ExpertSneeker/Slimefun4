@@ -127,6 +127,11 @@ public class GrindStone extends MultiBlockMachine {
 
     @Override
     public void onInteract(Player p, Block b) {
+        if (p.isSneaking()) {
+            ManualMachineBatch.start(this, p, b, b.getRelative(BlockFace.DOWN));
+            return;
+        }
+
         Block possibleDispenser = b.getRelative(BlockFace.DOWN);
         BlockState state = possibleDispenser.getState(false);
 
@@ -147,7 +152,7 @@ public class GrindStone extends MultiBlockMachine {
 
                         if (outputInv != null) {
                             ItemStack removing = current.clone();
-                            removing.setAmount(1);
+                            removing.setAmount(convert.getAmount());
                             inv.removeItem(removing);
                             outputInv.addItem(event.getOutput());
                             SoundEffect.GRIND_STONE_INTERACT_SOUND.playAt(b);

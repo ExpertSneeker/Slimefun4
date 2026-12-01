@@ -4,6 +4,7 @@ import io.github.thebusybiscuit.slimefun4.api.events.MultiBlockInteractEvent;
 import io.github.thebusybiscuit.slimefun4.core.handlers.MultiBlockInteractionHandler;
 import io.github.thebusybiscuit.slimefun4.core.multiblocks.MultiBlock;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import io.github.thebusybiscuit.slimefun4.implementation.items.multiblocks.Smeltery;
 import java.util.LinkedList;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -48,9 +49,7 @@ public class MultiBlockListener implements Listener {
         LinkedList<MultiBlock> multiblocks = new LinkedList<>();
 
         for (MultiBlock mb : Slimefun.getRegistry().getMultiBlocks()) {
-            Block center = b.getRelative(mb.getTriggerBlock());
-
-            if (compareMaterials(center, mb.getStructure(), mb.isSymmetric())) {
+            if (matches(b, mb, p.isSneaking())) {
                 multiblocks.add(mb);
             }
         }
@@ -70,8 +69,21 @@ public class MultiBlockListener implements Listener {
         }
     }
 
+    /** Checks the current structure again before an animated batch spends any ingredients. */
+    public static boolean matches(Block trigger, MultiBlock machine, boolean allowIgnition) {
+        Block center = trigger.getRelative(machine.getTriggerBlock());
+        Material[] structure = machine.getStructure();
+        if (allowIgnition
+                && machine.getSlimefunItem() instanceof Smeltery
+                && center.getRelative(BlockFace.DOWN).getType().isAir()) {
+            structure = structure.clone();
+            structure[7] = null; // The batch checks its ignition chamber before committing the first craft.
+        }
+        return compareMaterials(center, structure, machine.isSymmetric());
+    }
+
     @ParametersAreNonnullByDefault
-    private boolean compareMaterials(Block b, Material[] blocks, boolean onlyTwoWay) {
+    private static boolean compareMaterials(Block b, Material[] blocks, boolean onlyTwoWay) {
         if (!compareMaterialsVertical(b, blocks[1], blocks[4], blocks[7])) {
             return false;
         }
@@ -91,7 +103,7 @@ public class MultiBlockListener implements Listener {
         return false;
     }
 
-    private boolean compareMaterialsVertical(
+    private static boolean compareMaterialsVertical(
             @Nonnull Block b, @Nullable Material top, @Nullable Material center, @Nullable Material bottom) {
         return (center == null || equals(b.getType(), center))
                 && (top == null || equals(b.getRelative(BlockFace.UP).getType(), top))
@@ -99,7 +111,7 @@ public class MultiBlockListener implements Listener {
     }
 
     @ParametersAreNonnullByDefault
-    private boolean equals(Material a, Material b) {
+    private static boolean equals(Material a, Material b) {
         if (a == b) {
             return true;
         }

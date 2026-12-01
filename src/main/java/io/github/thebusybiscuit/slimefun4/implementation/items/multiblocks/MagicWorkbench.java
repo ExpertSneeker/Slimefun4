@@ -46,6 +46,11 @@ public class MagicWorkbench extends AbstractCraftingTable {
 
     @Override
     public void onInteract(Player p, Block b) {
+        if (p.isSneaking()) {
+            ManualMachineBatch.start(this, p, b, locateDispenser(b));
+            return;
+        }
+
         Block possibleDispener = locateDispenser(b);
 
         if (possibleDispener == null) {

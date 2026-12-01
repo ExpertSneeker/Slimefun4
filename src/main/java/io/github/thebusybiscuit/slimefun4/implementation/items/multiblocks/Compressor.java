@@ -67,6 +67,11 @@ public class Compressor extends MultiBlockMachine {
 
     @Override
     public void onInteract(Player p, Block b) {
+        if (p.isSneaking()) {
+            ManualMachineBatch.start(this, p, b, b.getRelative(BlockFace.DOWN));
+            return;
+        }
+
         Block dispBlock = b.getRelative(BlockFace.DOWN);
         BlockState state = dispBlock.getState(false);
 

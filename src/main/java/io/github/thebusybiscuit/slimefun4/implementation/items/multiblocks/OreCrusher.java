@@ -189,6 +189,11 @@ public class OreCrusher extends MultiBlockMachine {
 
     @Override
     public void onInteract(Player p, Block b) {
+        if (p.isSneaking()) {
+            ManualMachineBatch.start(this, p, b, b.getRelative(BlockFace.DOWN));
+            return;
+        }
+
         Block possibleDispenser = b.getRelative(BlockFace.DOWN);
         BlockState state = possibleDispenser.getState(false);
 

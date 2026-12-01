@@ -90,9 +90,32 @@ public class Smeltery extends AbstractSmeltery {
     }
 
     @Override
+    public void onInteract(Player p, Block b) {
+        if (p.isSneaking()) {
+            ManualMachineBatch.start(this, p, b, b.getRelative(BlockFace.DOWN));
+        } else {
+            super.onInteract(p, b);
+        }
+    }
+
+    boolean lightIfNeeded(Player player, Block dispenser) {
+        Block fire = dispenser.getRelative(BlockFace.DOWN);
+        if (fire.getType() == Material.FIRE) return true;
+        if (!fire.getType().isAir()
+                || !Material.FIRE.createBlockData().isSupported(fire)
+                || !IgnitionChamber.useFlintAndSteel(player, dispenser)) return false;
+        fire.setType(Material.FIRE);
+        return true;
+    }
+
+    @Override
     protected void craft(Player p, Block b, Inventory inv, ItemStack[] recipe, ItemStack output, Inventory outputInv) {
         super.craft(p, b, inv, recipe, output, outputInv);
 
+        useFire(p, b);
+    }
+
+    void useFire(Player p, Block b) {
         if (ThreadLocalRandom.current().nextInt(100) < fireBreakingChance.getValue()) {
             consumeFire(p, b.getRelative(BlockFace.DOWN), b);
         }

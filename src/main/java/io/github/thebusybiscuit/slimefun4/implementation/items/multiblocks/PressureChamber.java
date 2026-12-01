@@ -52,6 +52,11 @@ public class PressureChamber extends MultiBlockMachine {
 
     @Override
     public void onInteract(Player p, Block b) {
+        if (p.isSneaking()) {
+            ManualMachineBatch.start(this, p, b, b.getRelative(BlockFace.UP, 2));
+            return;
+        }
+
         Block possibleDispenser = b.getRelative(BlockFace.UP).getRelative(BlockFace.UP);
         BlockState state = possibleDispenser.getState(false);
 
