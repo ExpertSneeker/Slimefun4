@@ -433,13 +433,24 @@ public abstract class Reactor extends AbstractEnergyProvider
             @Nonnull BlockMenu inv,
             @Nullable BlockMenu accessPort,
             @Nonnull FuelOperation operation) {
-        inv.replaceExistingItem(22, new CustomItemStack(Material.BLACK_STAINED_GLASS_PANE, " "));
         ItemStack result = operation.getResult();
 
+        if (result != null && !inv.fits(result, getOutputSlots())) {
+            moveOutputToPort(inv, accessPort);
+            if (!inv.fits(result, getOutputSlots())) {
+                return;
+            }
+        }
         if (result != null) {
             inv.pushItem(result.clone(), getOutputSlots());
         }
 
+        moveOutputToPort(inv, accessPort);
+        inv.replaceExistingItem(22, new CustomItemStack(Material.BLACK_STAINED_GLASS_PANE, " "));
+        processor.endOperation(l);
+    }
+
+    private void moveOutputToPort(@Nonnull BlockMenu inv, @Nullable BlockMenu accessPort) {
         if (accessPort != null) {
             for (int slot : getOutputSlots()) {
                 if (inv.getItemInSlot(slot) != null) {
@@ -448,8 +459,10 @@ public abstract class Reactor extends AbstractEnergyProvider
                 }
             }
         }
+    }
 
-        processor.endOperation(l);
+    protected FuelOperation createFuelOperation(@Nonnull Location l, @Nonnull MachineFuel fuel) {
+        return new FuelOperation(fuel);
     }
 
     private void burnNextFuel(Location l, BlockMenu inv, BlockMenu accessPort) {
@@ -465,7 +478,7 @@ public abstract class Reactor extends AbstractEnergyProvider
                 inv.consumeItem(entry.getKey(), entry.getValue());
             }
 
-            processor.startOperation(l, new FuelOperation(fuel));
+            processor.startOperation(l, createFuelOperation(l, fuel));
         }
     }
 
