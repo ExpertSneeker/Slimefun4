@@ -435,7 +435,7 @@ public abstract class Reactor extends AbstractEnergyProvider
             @Nonnull FuelOperation operation) {
         ItemStack result = operation.getResult();
 
-        if (result != null && !inv.fits(result, getOutputSlots())) {
+        if (operation instanceof NuclearProduction.Operation && result != null && !inv.fits(result, getOutputSlots())) {
             moveOutputToPort(inv, accessPort);
             if (!inv.fits(result, getOutputSlots())) {
                 return;
