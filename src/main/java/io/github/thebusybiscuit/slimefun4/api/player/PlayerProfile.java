@@ -512,7 +512,15 @@ public class PlayerProfile {
             }
         }
 
-        return armorCount == 4;
+        if (armorCount == 4) {
+            return true;
+        }
+        if (type == ProtectionType.RADIATION) {
+            var service = org.bukkit.Bukkit.getServicesManager()
+                    .load(io.github.thebusybiscuit.slimefun4.core.attributes.AdditionalRadiationProtection.class);
+            return service != null && service.protects(getUUID());
+        }
+        return false;
     }
 
     @Override
