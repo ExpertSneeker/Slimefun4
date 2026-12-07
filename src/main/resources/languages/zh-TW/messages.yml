@@ -313,6 +313,7 @@ gps:
   geo:
     scan-required: '&4請先做地質掃描'
 inventory:
+  block-data-unavailable: '&c這個方塊的儲存記錄無法使用，請聯絡服主檢查。'
   no-access: '&4沒有權限使用該物品'
 android:
   started: '&7機器人繼續運作'

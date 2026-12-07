@@ -132,6 +132,12 @@ public class BlockDataService implements Keyed {
         return getBlockData(b, namespacedKey);
     }
 
+    /** Check the tile marker without repairing, loading or assigning a storage record. */
+    public boolean hasUniversalDataMarker(@Nonnull Block block) {
+        return isTileEntity(block.getType())
+                && getBlockData(block, universalDataKey).isPresent();
+    }
+
     public Optional<UUID> getUniversalDataUUID(@Nonnull Block b) {
         var uuid = getBlockData(b, universalDataKey);
 

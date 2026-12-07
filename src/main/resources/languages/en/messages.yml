@@ -385,6 +385,7 @@ gps:
     scan-required: '&4GEO-Scan required! &cScan this chunk using a GEO-Scanner first!'
 
 inventory:
+  block-data-unavailable: '&cThis block has an unavailable storage record. Please contact the server owner.'
   no-access: '&4You are not permitted to access this block'
 
 android:

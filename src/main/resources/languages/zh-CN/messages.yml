@@ -381,6 +381,7 @@ gps:
   geo:
     scan-required: '&4需要先进行自然资源扫描! &c请先使用自然资源扫描器!'
 inventory:
+  block-data-unavailable: '&c这个方块的存储记录不可用，请联系服主检查。'
   no-access: '&4你没有权限使用这个方块'
 android:
   started: '&7机器人正在依照脚本运行'

@@ -259,15 +259,8 @@ public class StorageCacheUtils {
     }
 
     public static boolean isBlockPendingRemove(@Nonnull Block block) {
-        if (hasBlock(block.getLocation())) {
-            return getBlock(block.getLocation()).isPendingRemove();
-        }
-
-        if (hasUniversalBlock(block.getLocation())) {
-            return getUniversalBlock(block).isPendingRemove();
-        }
-
-        return false;
+        var data = getDataContainer(block.getLocation());
+        return data != null && data.isPendingRemove();
     }
 
     public static void requestLoad(ASlimefunDataContainer data) {

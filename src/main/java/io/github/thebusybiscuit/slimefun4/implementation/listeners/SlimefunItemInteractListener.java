@@ -57,9 +57,20 @@ public class SlimefunItemInteractListener implements Listener {
 
             // Fixes #4087 - Prevents players from interacting with a block that is about to be deleted
             // We especially don't want to open inventories as that can cause duplication
-            if (e.getClickedBlock() != null && StorageCacheUtils.isBlockPendingRemove(e.getClickedBlock())) {
-                e.setCancelled(true);
-                return;
+            Block clicked = e.getClickedBlock();
+            if (clicked != null) {
+                var stored = StorageCacheUtils.getDataContainer(clicked.getLocation());
+                if (stored == null && Slimefun.getBlockDataService().hasUniversalDataMarker(clicked)) {
+                    e.setCancelled(true);
+                    if (e.getHand() == EquipmentSlot.HAND) {
+                        Slimefun.getLocalization().sendMessage(e.getPlayer(), "inventory.block-data-unavailable", true);
+                    }
+                    return;
+                }
+                if (stored != null && stored.isPendingRemove()) {
+                    e.setCancelled(true);
+                    return;
+                }
             }
 
             // Fire our custom Event

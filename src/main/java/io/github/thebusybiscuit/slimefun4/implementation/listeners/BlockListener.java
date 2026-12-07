@@ -32,6 +32,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.data.BlockData;
@@ -45,6 +46,7 @@ import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataType;
 
 /**
  * The {@link BlockListener} is responsible for listening to the {@link BlockPlaceEvent}
@@ -83,6 +85,16 @@ public class BlockListener implements Listener {
                 return;
             }
 
+            if (blockData != null && marsMaterial(blockData.getSfId()) != null) {
+                // An air replacement is not evidence of a real ore to refund.
+                var placing = SlimefunItem.getByItem(e.getItemInHand());
+                if (placing != null && !placing.getId().equals(blockData.getSfId())) {
+                    e.setCancelled(true);
+                    Slimefun.getLocalization().sendMessage(e.getPlayer(), "inventory.block-data-unavailable", true);
+                }
+                return;
+            }
+
             SlimefunItem sfItem = StorageCacheUtils.getSlimefunItem(loc);
             if (sfItem != null) {
                 for (ItemStack item : sfItem.getDrops()) {
@@ -102,6 +114,48 @@ public class BlockListener implements Listener {
         } else if (StorageCacheUtils.hasSlimefunBlock(loc)) {
             // If there is no air (e.g. grass) then don't let the block be placed
             e.setCancelled(true);
+        }
+    }
+
+    @Nullable static Material marsMaterial(String id) {
+        return switch (id) {
+            case "MARS_ROCK" -> Material.TERRACOTTA;
+            case "MARS_DUST" -> Material.RED_SAND;
+            default -> null;
+        };
+    }
+
+    private static NamespacedKey vanillaMarsKey(Block block) {
+        return new NamespacedKey(
+                Slimefun.instance(),
+                "vanilla_mars_" + (block.getX() & 15) + "_" + block.getY() + "_" + (block.getZ() & 15));
+    }
+
+    private static boolean isStaleMarsMaterial(Block block, String id) {
+        Material expected = marsMaterial(id);
+        return expected != null
+                && (block.getType() != expected
+                        || block.getChunk()
+                                .getPersistentDataContainer()
+                                .has(vanillaMarsKey(block), PersistentDataType.BYTE));
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onMarsMaterialPlaced(BlockPlaceEvent e) {
+        Block block = e.getBlockPlaced();
+        if (!e.canBuild() || (block.getType() != Material.TERRACOTTA && block.getType() != Material.RED_SAND)) {
+            return;
+        }
+        var record = StorageCacheUtils.getBlock(block.getLocation());
+        if (record == null || marsMaterial(record.getSfId()) != block.getType()) {
+            return;
+        }
+        var pdc = block.getChunk().getPersistentDataContainer();
+        NamespacedKey key = vanillaMarsKey(block);
+        if (SlimefunItem.getByItem(e.getItemInHand()) == null) {
+            pdc.set(key, PersistentDataType.BYTE, (byte) 1);
+        } else {
+            pdc.remove(key);
         }
     }
 
@@ -150,7 +204,9 @@ public class BlockListener implements Listener {
                         Slimefun.getDatabaseManager()
                                 .getBlockDataController()
                                 .createUniversalBlock(block.getLocation(), sfItem.getId());
-                    } else {
+                    } else if (marsMaterial(sfItem.getId()) == null
+                            || !e.getBlockReplacedState().getType().isAir()
+                            || !StorageCacheUtils.isBlock(block.getLocation(), sfItem.getId())) {
                         Slimefun.getDatabaseManager()
                                 .getBlockDataController()
                                 .createBlock(block.getLocation(), sfItem.getId());
@@ -176,14 +232,19 @@ public class BlockListener implements Listener {
 
         var heldItem = e.getPlayer().getInventory().getItemInMainHand();
         var block = e.getBlock();
-        var blockData = StorageCacheUtils.getDataContainer(block.getLocation());
-        var sfItem = blockData == null ? null : SlimefunItem.getById(blockData.getSfId());
+        var stored = StorageCacheUtils.getDataContainer(block.getLocation());
+        if (stored == null && Slimefun.getBlockDataService().hasUniversalDataMarker(block)) {
+            e.setCancelled(true);
+            Slimefun.getLocalization().sendMessage(e.getPlayer(), "inventory.block-data-unavailable", true);
+            return;
+        }
+        var storedItem = stored == null ? null : SlimefunItem.getById(stored.getSfId());
 
         // If there is a Slimefun Block here, call our BreakEvent and, if cancelled, cancel this event
         // and return
-        if (blockData != null) {
+        if (stored != null) {
             SlimefunBlockBreakEvent breakEvent =
-                    new SlimefunBlockBreakEvent(e.getPlayer(), heldItem, e.getBlock(), sfItem);
+                    new SlimefunBlockBreakEvent(e.getPlayer(), heldItem, e.getBlock(), storedItem);
             Bukkit.getPluginManager().callEvent(breakEvent);
 
             if (breakEvent.isCancelled()) {
@@ -192,6 +253,8 @@ public class BlockListener implements Listener {
             }
         }
 
+        var blockData = stored != null && isStaleMarsMaterial(block, stored.getSfId()) ? null : stored;
+        var sfItem = blockData == null ? null : storedItem;
         List<ItemStack> drops = new ArrayList<>();
 
         if (!heldItem.getType().isAir()) {
