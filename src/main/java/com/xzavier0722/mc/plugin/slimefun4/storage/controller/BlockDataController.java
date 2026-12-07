@@ -283,6 +283,8 @@ public class BlockDataController extends ADataController {
 
         loadedUniversalData.put(uuid, uniData);
 
+        // Saving the parent clears delayed writes for this UUID, including its initial location.
+        saveUniversalData(uniData);
         uniData.initLastPresent();
         universalBlockLocationCache.put(new BlockPosition(l), uniData.getUUID());
 
@@ -294,8 +296,6 @@ public class BlockDataController extends ADataController {
         if (Slimefun.getRegistry().getTickerBlocks().contains(sfId)) {
             Slimefun.getTickerTask().enableTicker(l, uuid);
         }
-
-        Slimefun.getDatabaseManager().getBlockDataController().saveUniversalData(uniData);
 
         if (Slimefun.getBlockDataService().isTileEntity(l.getBlock().getType())) {
             Slimefun.getBlockDataService().updateUniversalDataUUID(l.getBlock(), uniData.getKey());
