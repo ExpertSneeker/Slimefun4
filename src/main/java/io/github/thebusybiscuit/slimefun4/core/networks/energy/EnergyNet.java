@@ -157,6 +157,7 @@ public class EnergyNet extends Network implements HologramOwner {
             } else {
                 long generatorsSupply = tickAllGenerators(timestamp::getAndAdd);
                 long capacitorsSupply = tickAllCapacitors();
+                long managedStored = managedCharge();
                 long supply = NumberUtils.flowSafeAddition(generatorsSupply, capacitorsSupply);
                 long remainingEnergy = supply;
                 long demand = 0;
@@ -215,7 +216,7 @@ public class EnergyNet extends Network implements HologramOwner {
                     }
                 }
                 storeRemainingEnergy(remainingEnergy);
-                updateHologram(blockData, NumberUtils.flowSafeAddition(supply, withdrawn), demand);
+                updateHologram(blockData, regulatorSupply(supply, managedStored, withdrawn), demand);
             }
         } finally {
             // We have subtracted the timings from Generators, so they do not show up twice.
@@ -294,6 +295,41 @@ public class EnergyNet extends Network implements HologramOwner {
             remaining -= moved;
         }
         return amount - remaining;
+    }
+
+    /**
+     * Sums the charge held by {@link ManagedCapacitor}s, read before this tick moves any energy.
+     * Display only: no energy is moved here.
+     */
+    private long managedCharge() {
+        long total = 0;
+        for (var entry : managedCapacitors.entrySet()) {
+            var box = entry.getValue();
+            var data = StorageCacheUtils.getBlock(entry.getKey());
+            if (data == null
+                    || !data.isDataLoaded()
+                    || data.isPendingRemove()
+                    || SlimefunItem.getById(data.getSfId()) != box) continue;
+            long stored;
+            try {
+                synchronized (data) {
+                    stored = box.storedCharge(data);
+                }
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            if (stored > 0) total = NumberUtils.flowSafeAddition(total, stored);
+        }
+        return total;
+    }
+
+    /**
+     * The supply shown by the regulator: generators, ordinary capacitors and the charge of managed capacitors.
+     * Managed capacitors only release energy on demand, so their charge is counted from the snapshot taken before
+     * transfers; {@code withdrawn} covers energy a managed capacitor gained between that snapshot and the withdrawal.
+     */
+    static long regulatorSupply(long supply, long managedStored, long withdrawn) {
+        return NumberUtils.flowSafeAddition(supply, Math.max(managedStored, withdrawn));
     }
 
     private long tickAllGenerators(@Nonnull LongConsumer timings) {
