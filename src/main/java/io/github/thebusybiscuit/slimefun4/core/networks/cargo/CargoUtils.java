@@ -271,8 +271,7 @@ final class CargoUtils {
             Block node,
             Block target,
             boolean smartFill,
-            ItemStack stack,
-            ItemStackWrapper wrapper) {
+            ItemStack stack) {
         Debug.log(TestCase.CARGO_INPUT_TESTING, "CargoUtils#insert");
         if (!matchesFilter(network, node, stack)) {
             return stack;
@@ -292,6 +291,8 @@ final class CargoUtils {
                     inventory = holder.getInventory();
                     inventories.put(target.getLocation(), inventory);
                 }
+                // Rejected destinations never need to snapshot the item's metadata.
+                var wrapper = ItemStackWrapper.wrap(stack);
                 var event = new CargoInsertEvent(node, target, inventory);
                 Bukkit.getPluginManager().callEvent(event);
                 if (!event.isCancelled()) {
@@ -302,6 +303,7 @@ final class CargoUtils {
             return stack;
         }
 
+        var wrapper = ItemStackWrapper.wrap(stack);
         var event = new CargoInsertEvent(node, target, menu.toInventory());
         Bukkit.getPluginManager().callEvent(event);
         if (event.isCancelled()) {

@@ -51,6 +51,7 @@ dependencies {
     compileOnly(libs.log4j.core)
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.mockbukkit)
+    testImplementation("org.mockito:mockito-core:5.20.0")
     testImplementation(libs.paper.api)
     testImplementation(libs.sqlite.jdbc)
     testRuntimeOnly(libs.junit.platform.launcher)
