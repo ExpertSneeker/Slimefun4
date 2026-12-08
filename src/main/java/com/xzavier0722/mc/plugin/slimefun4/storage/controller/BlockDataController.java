@@ -21,6 +21,7 @@ import com.xzavier0722.mc.plugin.slimefun4.storage.util.DataUtils;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.InvSnapshot;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.InvStorageUtils;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.LocationUtils;
+import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.bakedlibs.dough.blocks.BlockPosition;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
@@ -44,6 +45,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitTask;
@@ -662,6 +664,74 @@ public class BlockDataController extends ADataController {
 
         universalBlockLocationCache.remove(pos, uuid);
         return Optional.empty();
+    }
+
+    /**
+     * Restore the location of a placed universal block whose record lost it.
+     *
+     * <p>Only the UUID and Slimefun ID written on the block itself are trusted. Records that
+     * already have a location, are linked elsewhere, belong to another ID, are being removed or
+     * share this position with other data stay untouched.
+     *
+     * @param block the clicked or broken block
+     * @return the relinked data, or {@code null} when nothing was restored
+     */
+    @Nullable public SlimefunUniversalBlockData relinkUniversalBlock(@Nonnull Block block) {
+        checkDestroy();
+
+        var service = Slimefun.getBlockDataService();
+        var uuid = service.peekUniversalDataUUID(block).orElse(null);
+        var sfId = service.getBlockData(block).orElse(null);
+        if (uuid == null || sfId == null) {
+            return null;
+        }
+
+        var uniData = getUniversalBlockDataFromCache(uuid);
+        if (uniData == null || !uniData.hasTrait(UniversalDataTrait.BLOCK) || !sfId.equals(uniData.getSfId())) {
+            return null;
+        }
+
+        if (!uniData.isDataLoaded()) {
+            StorageCacheUtils.requestLoad(uniData);
+            return null;
+        }
+
+        var location = block.getLocation();
+        var pos = new BlockPosition(location);
+        if (uniData.isPendingRemove()
+                || uniData.getData(UniversalDataTrait.BLOCK.getReservedKey()) != null
+                || universalBlockLocationCache.containsKey(pos)
+                || universalBlockLocationCache.containsValue(uuid)
+                || getBlockDataFromCache(location) != null) {
+            return null;
+        }
+
+        UniversalMenu menu = uniData.getMenu();
+        if (menu != null) {
+            menu.lock();
+        }
+
+        try {
+            uniData.setLastPresent(pos);
+            universalBlockLocationCache.put(pos, uuid);
+
+            if (menu != null) {
+                menu.update(location);
+            }
+
+            if (Slimefun.getRegistry().getTickerBlocks().contains(sfId)) {
+                Slimefun.getTickerTask().enableTicker(location, uuid);
+            }
+        } finally {
+            if (menu != null) {
+                menu.unlock();
+            }
+        }
+
+        logger.log(
+                Level.INFO, "已按方块标记恢复通用方块位置: {0} {1} {2}", new Object[] {sfId, uuid, LocationUtils.getLocKey(location)
+                });
+        return uniData;
     }
 
     /**

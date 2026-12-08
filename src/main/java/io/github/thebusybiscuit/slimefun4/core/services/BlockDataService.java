@@ -138,6 +138,21 @@ public class BlockDataService implements Keyed {
                 && getBlockData(block, universalDataKey).isPresent();
     }
 
+    /** Read the UUID marker without repairing, loading or assigning a storage record. */
+    public Optional<UUID> peekUniversalDataUUID(@Nonnull Block block) {
+        if (!isTileEntity(block.getType())) {
+            return Optional.empty();
+        }
+
+        return getBlockData(block, universalDataKey).map(data -> {
+            try {
+                return UUID.fromString(data);
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
+        });
+    }
+
     public Optional<UUID> getUniversalDataUUID(@Nonnull Block b) {
         var uuid = getBlockData(b, universalDataKey);
 

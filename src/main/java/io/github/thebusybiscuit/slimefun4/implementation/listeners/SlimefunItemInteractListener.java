@@ -1,6 +1,7 @@
 package io.github.thebusybiscuit.slimefun4.implementation.listeners;
 
 import com.xzavier0722.mc.plugin.slimefun4.storage.callback.IAsyncReadCallback;
+import com.xzavier0722.mc.plugin.slimefun4.storage.controller.ASlimefunDataContainer;
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunUniversalData;
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.attributes.UniversalBlock;
@@ -59,7 +60,12 @@ public class SlimefunItemInteractListener implements Listener {
             // We especially don't want to open inventories as that can cause duplication
             Block clicked = e.getClickedBlock();
             if (clicked != null) {
-                var stored = StorageCacheUtils.getDataContainer(clicked.getLocation());
+                ASlimefunDataContainer stored = StorageCacheUtils.getDataContainer(clicked.getLocation());
+                if (stored == null && Slimefun.getBlockDataService().hasUniversalDataMarker(clicked)) {
+                    stored = Slimefun.getDatabaseManager()
+                            .getBlockDataController()
+                            .relinkUniversalBlock(clicked);
+                }
                 if (stored == null && Slimefun.getBlockDataService().hasUniversalDataMarker(clicked)) {
                     e.setCancelled(true);
                     if (e.getHand() == EquipmentSlot.HAND) {

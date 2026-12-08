@@ -232,7 +232,10 @@ public class BlockListener implements Listener {
 
         var heldItem = e.getPlayer().getInventory().getItemInMainHand();
         var block = e.getBlock();
-        var stored = StorageCacheUtils.getDataContainer(block.getLocation());
+        ASlimefunDataContainer stored = StorageCacheUtils.getDataContainer(block.getLocation());
+        if (stored == null && Slimefun.getBlockDataService().hasUniversalDataMarker(block)) {
+            stored = Slimefun.getDatabaseManager().getBlockDataController().relinkUniversalBlock(block);
+        }
         if (stored == null && Slimefun.getBlockDataService().hasUniversalDataMarker(block)) {
             e.setCancelled(true);
             Slimefun.getLocalization().sendMessage(e.getPlayer(), "inventory.block-data-unavailable", true);
