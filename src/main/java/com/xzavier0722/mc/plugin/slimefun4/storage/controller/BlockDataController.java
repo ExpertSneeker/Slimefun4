@@ -670,8 +670,9 @@ public class BlockDataController extends ADataController {
      * Restore the location of a placed universal block whose record lost it.
      *
      * <p>Only the UUID and Slimefun ID written on the block itself are trusted. Records that
-     * already have a location, are linked elsewhere, belong to another ID, are being removed or
-     * share this position with other data stay untouched.
+     * point to another location, are linked elsewhere, belong to another ID, are still loading,
+     * are being removed or share this position with other data stay untouched. A record whose
+     * stored location already names this block is only re-indexed.
      *
      * @param block the clicked or broken block
      * @return the relinked data, or {@code null} when nothing was restored
@@ -698,8 +699,9 @@ public class BlockDataController extends ADataController {
 
         var location = block.getLocation();
         var pos = new BlockPosition(location);
+        var storedLocation = uniData.getData(UniversalDataTrait.BLOCK.getReservedKey());
         if (uniData.isPendingRemove()
-                || uniData.getData(UniversalDataTrait.BLOCK.getReservedKey()) != null
+                || (storedLocation != null && !storedLocation.equals(LocationUtils.getLocKey(location)))
                 || universalBlockLocationCache.containsKey(pos)
                 || universalBlockLocationCache.containsValue(uuid)
                 || getBlockDataFromCache(location) != null) {

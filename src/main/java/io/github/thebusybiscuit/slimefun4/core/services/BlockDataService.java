@@ -160,12 +160,10 @@ public class BlockDataService implements Keyed {
             try {
                 var uniId = UUID.fromString(data);
 
-                var uniData =
-                        Slimefun.getDatabaseManager().getBlockDataController().getUniversalBlockDataFromCache(uniId);
-
-                // Auto fix missing location
-                if (uniData != null && uniData.getLastPresent() == null) {
-                    uniData.setLastPresent(b.getLocation());
+                // Auto fix missing location, but only for a loaded record of the same item that is not
+                // linked elsewhere. Writing it before the record is loaded let any marked head claim it.
+                if (Bukkit.isPrimaryThread()) {
+                    Slimefun.getDatabaseManager().getBlockDataController().relinkUniversalBlock(b);
                 }
 
                 return uniId;
