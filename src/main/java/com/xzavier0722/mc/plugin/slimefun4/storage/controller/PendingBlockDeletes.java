@@ -2,6 +2,7 @@ package com.xzavier0722.mc.plugin.slimefun4.storage.controller;
 
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -98,6 +99,10 @@ final class PendingBlockDeletes {
         return entries.get(lKey);
     }
 
+    synchronized boolean isCurrent(Entry entry) {
+        return !entry.isManual() && entries.get(entry.lKey()) == entry;
+    }
+
     synchronized int size() {
         return entries.size();
     }
@@ -151,7 +156,10 @@ final class PendingBlockDeletes {
             var tmp = file.resolveSibling(file.getFileName() + ".tmp");
             try (var ch = FileChannel.open(
                     tmp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                ch.write(ByteBuffer.wrap(sb.toString().getBytes(StandardCharsets.UTF_8)));
+                var bytes = ByteBuffer.wrap(sb.toString().getBytes(StandardCharsets.UTF_8));
+                while (bytes.hasRemaining()) {
+                    ch.write(bytes);
+                }
                 ch.force(true);
             }
             Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
@@ -163,8 +171,9 @@ final class PendingBlockDeletes {
     private final java.util.Set<String> archived = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /** 追加一行到同目录的归档文件，删除幽灵行之前保存它的全部内容；同一位置同一内容只记一次 */
-    void archive(String lKey, String fingerprint, String line) {
-        if (!archived.add(lKey + "|" + fingerprint)) {
+    synchronized void archive(String lKey, String fingerprint, String line) {
+        var key = lKey + "|" + fingerprint;
+        if (archived.contains(key)) {
             return;
         }
         var log = file.resolveSibling(file.getFileName().toString().replace(".tsv", "") + "-archive.log");
@@ -177,8 +186,9 @@ final class PendingBlockDeletes {
                     StandardOpenOption.APPEND,
                     StandardOpenOption.WRITE,
                     StandardOpenOption.SYNC);
+            archived.add(key);
         } catch (IOException e) {
-            log().log(Level.SEVERE, "写入幽灵记录归档失败: " + log, e);
+            throw new UncheckedIOException("写入幽灵记录归档失败，保留原行并重试: " + log, e);
         }
     }
 }

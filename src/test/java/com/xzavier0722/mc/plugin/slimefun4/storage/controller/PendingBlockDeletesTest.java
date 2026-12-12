@@ -3,14 +3,46 @@ package com.xzavier0722.mc.plugin.slimefun4.storage.controller;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class PendingBlockDeletesTest {
+    @Test
+    void staleRetryCannotActOnReplacedOrManualEntry(@TempDir Path dir) {
+        var j = new PendingBlockDeletes(dir.resolve("test.tsv"));
+        var first = new PendingBlockDeletes.Entry(
+                "world;1:2:3", "world;0:0", "CIRCUIT_PRESS", "abc", 1L, PendingBlockDeletes.PENDING);
+        j.put(first);
+        assertTrue(j.isCurrent(first));
+        var other = first.withStatus(PendingBlockDeletes.PENDING);
+        j.put(other);
+        assertFalse(j.isCurrent(first));
+        assertTrue(j.isCurrent(other));
+        var manual = other.withStatus(PendingBlockDeletes.MANUAL);
+        j.put(manual);
+        assertFalse(j.isCurrent(other));
+        assertFalse(j.isCurrent(manual));
+    }
+
+    @Test
+    void failedArchiveMustBeRetriedBeforeDelete(@TempDir Path dir) throws Exception {
+        var j = new PendingBlockDeletes(dir.resolve("test.tsv"));
+        var target = dir.resolve("test-archive.log");
+        Files.createDirectory(target);
+        assertThrows(UncheckedIOException.class, () -> j.archive("loc", "hash", "data"));
+        assertThrows(UncheckedIOException.class, () -> j.archive("loc", "hash", "data"));
+        Files.delete(target);
+        j.archive("loc", "hash", "data");
+        j.archive("loc", "hash", "data");
+        assertEquals("data\n", Files.readString(target));
+    }
+
     @Test
     void survivesReloadAndIsRemovedWhenDone(@TempDir Path dir) throws Exception {
         var file = dir.resolve("block-storage-pending-deletes.tsv");

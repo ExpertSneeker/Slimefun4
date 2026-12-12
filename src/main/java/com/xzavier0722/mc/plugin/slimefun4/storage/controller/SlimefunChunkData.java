@@ -94,7 +94,7 @@ public class SlimefunChunkData extends ADataContainer {
             re.setBlockMenu(new BlockMenu(preset, l));
         }
 
-        Slimefun.getDatabaseManager().getBlockDataController().saveNewBlock(l, sfId);
+        Slimefun.getDatabaseManager().getBlockDataController().saveNewBlock(re);
 
         return re;
     }
@@ -174,6 +174,15 @@ public class SlimefunChunkData extends ADataContainer {
     SlimefunBlockData removeBlockDataCacheInternal(String lKey) {
         var re = isDataLoaded() ? sfBlocks.remove(lKey) : sfBlocks.put(lKey, INVALID_BLOCK_DATA);
         return re == INVALID_BLOCK_DATA ? null : re;
+    }
+
+    /** 写库回调可能晚于拆机、同格再放。只有原来的对象才能被撤销，即使新机器 ID 完全相同。 */
+    boolean removeFailedPlacement(SlimefunBlockData placed) {
+        var key = placed.getKey();
+        if (sfBlocks.get(key) != placed) {
+            return false;
+        }
+        return isDataLoaded() ? sfBlocks.remove(key, placed) : sfBlocks.replace(key, placed, INVALID_BLOCK_DATA);
     }
 
     @ParametersAreNonnullByDefault
