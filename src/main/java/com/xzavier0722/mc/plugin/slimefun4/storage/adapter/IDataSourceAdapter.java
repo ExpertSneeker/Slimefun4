@@ -20,6 +20,19 @@ public interface IDataSourceAdapter<T> {
 
     void setData(RecordKey key, RecordSet item);
 
+    /**
+     * 只在主键不存在时插入一条新记录。
+     * 与 {@link #setData(RecordKey, RecordSet)} 不同，这里必须让调用方知道插入有没有真正发生：
+     * SQLite 的 {@code INSERT OR IGNORE} 遇到同主键旧行会静默放弃，调用方若不检查，
+     * 新放置的方块只存在于缓存，重启后就会按旧行载入。
+     *
+     * @return 新记录已写入返回 true；同主键已有记录、未写入返回 false
+     */
+    default boolean insertIfAbsent(RecordKey key, RecordSet item) {
+        setData(key, item);
+        return true;
+    }
+
     default List<RecordSet> getData(RecordKey key) {
         return getData(key, false);
     }

@@ -4,6 +4,7 @@ import city.norain.slimefun4.compatibillty.CompatibilityUtil;
 import com.xzavier0722.mc.plugin.slimefun4.storage.callback.IAsyncReadCallback;
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.ASlimefunDataContainer;
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.attributes.UniversalBlock;
+import com.xzavier0722.mc.plugin.slimefun4.storage.util.LocationUtils;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.bakedlibs.dough.protection.Interaction;
 import io.github.thebusybiscuit.slimefun4.api.MinecraftVersion;
@@ -25,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.logging.Level;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import javax.annotation.ParametersAreNonnullByDefault;
@@ -181,6 +183,23 @@ public class BlockListener implements Listener {
                         != CompatibilityUtil.getPlacementMaterial(e.getBlock().getBlockData())) {
                     return;
                 }
+            }
+
+            var unloaded = Slimefun.getDatabaseManager()
+                    .getBlockDataController()
+                    .getUnloadedRecordId(e.getBlock().getLocation());
+            if (unloaded != null) {
+                // 这个位置库里还有不会载入的旧记录（例如附属改名后的旧 ID）。
+                // 新方块的主记录会与旧行同主键而写不进库，重启后机器会变回普通方块，所以拒绝放置，物品留在手上。
+                e.setCancelled(true);
+                Slimefun.getLocalization().sendMessage(e.getPlayer(), "inventory.block-data-unavailable", true);
+                Slimefun.logger().log(Level.WARNING, "拒绝放置 {0}：{1} 库中已有未载入的旧记录 {2}（玩家 {3}）", new Object[] {
+                    sfItem.getId(),
+                    LocationUtils.getLocKey(e.getBlock().getLocation()),
+                    unloaded,
+                    e.getPlayer().getName()
+                });
+                return;
             }
 
             if (!sfItem.canUse(e.getPlayer(), true)) {

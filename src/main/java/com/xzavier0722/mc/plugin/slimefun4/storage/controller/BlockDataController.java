@@ -41,9 +41,11 @@ import javax.annotation.Nullable;
 import javax.annotation.ParametersAreNonnullByDefault;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
+import me.mrCookieSlime.Slimefun.api.item_transport.ItemTransportFlow;
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.inventory.ItemStack;
@@ -217,6 +219,12 @@ public class BlockDataController extends ADataController {
             throw new IllegalArgumentException("Cannot create normal block data on UniversalBlock!");
         }
 
+        var unloaded = getUnloadedRecordId(l);
+        if (unloaded != null) {
+            throw new IllegalStateException("Refusing to create block " + sfId + " at " + LocationUtils.getLocKey(l)
+                    + ": an unloaded stored record (" + unloaded + ") already occupies this location");
+        }
+
         var re = getChunkDataCache(l.getChunk(), true).createBlockData(l, sfId);
         if (Slimefun.getRegistry().getTickerBlocks().contains(sfId)) {
             Slimefun.getTickerTask().enableTicker(l);
@@ -319,7 +327,109 @@ public class BlockDataController extends ADataController {
 
         var scopeKey = new LocationKey(DataScope.NONE, l);
         removeDelayedDataUpdates(scopeKey); // Shouldn't have.. But for safe..
-        scheduleWriteTask(scopeKey, key, data, true);
+        scheduleWriteTask(
+                scopeKey,
+                key,
+                () -> {
+                    if (!insertIfAbsent(key, data)) {
+                        onNewBlockNotPersisted(l, lKey, sfId);
+                    }
+                },
+                true);
+    }
+
+    /**
+     * 新方块的主记录没有写进库（同位置已有旧行）。此时缓存里的方块重启后不会存在，
+     * 继续运行只会让玩家以为机器正常，所以撤销这次放置：方块恢复为空气，机器物品和菜单内容原地掉落，
+     * 库里的旧行原样保留，供人工复核。
+     */
+    private void onNewBlockNotPersisted(Location l, String lKey, String sfId) {
+        String stored = null;
+        try {
+            var q = new RecordKey(DataScope.BLOCK_RECORD);
+            q.addField(FieldKey.SLIMEFUN_ID);
+            q.addCondition(FieldKey.LOCATION, lKey);
+            var rows = getData(q);
+            stored = rows.isEmpty() ? null : rows.get(0).get(FieldKey.SLIMEFUN_ID);
+        } catch (Throwable ignored) {
+            // 只用于日志
+        }
+        logger.log(Level.SEVERE, "新方块未能写入数据库，已撤销放置: {0} {1}（库中该位置已有记录: {2}）", new Object[] {sfId, lKey, stored});
+        String finalStored = stored;
+        Slimefun.runSync(() -> {
+            var chunkData = getChunkDataCache(l, false);
+            if (chunkData == null) {
+                return;
+            }
+            var cached = chunkData.getBlockCacheInternal(lKey);
+            if (cached == null || !sfId.equals(cached.getSfId())) {
+                return;
+            }
+            chunkData.removeBlockDataCacheInternal(lKey);
+            if (finalStored != null) {
+                chunkData.putUnloadedRecordInternal(lKey, finalStored);
+            }
+            clearBlockCacheAndTasks(cached);
+            var block = l.getBlock();
+            var menu = cached.getBlockMenu();
+            if (menu != null) {
+                var slots = new java.util.TreeSet<Integer>();
+                for (int i : menu.getPreset().getSlotsAccessedByItemTransport(ItemTransportFlow.INSERT)) {
+                    slots.add(i);
+                }
+                for (int i : menu.getPreset().getSlotsAccessedByItemTransport(ItemTransportFlow.WITHDRAW)) {
+                    slots.add(i);
+                }
+                menu.dropItems(l, slots.stream().mapToInt(Integer::intValue).toArray());
+            }
+            var sfItem = SlimefunItem.getById(sfId);
+            block.setType(Material.AIR);
+            if (sfItem != null) {
+                l.getWorld()
+                        .dropItemNaturally(
+                                l.clone().add(0.5, 0.5, 0.5), sfItem.getItem().clone());
+            }
+        });
+    }
+
+    /**
+     * 查询某位置上是否有不会被载入的持久化方块记录。
+     * 两种情况：区块载入时遇到的 ID 未注册的旧行；区块按新生成载入、没有读库时库里残留的行。
+     * 有则返回库里的 sf_id，应拒绝在此放置新的 Slimefun 方块。
+     *
+     * @param l 位置
+     * @return 库中旧记录的 sf_id；没有则为 null
+     */
+    @Nullable public String getUnloadedRecordId(@Nonnull Location l) {
+        checkDestroy();
+        var lKey = LocationUtils.getLocKey(l);
+        var chunkData = getChunkDataCache(l, false);
+        if (chunkData != null) {
+            var known = chunkData.getUnloadedRecordInternal(lKey);
+            if (known != null) {
+                return known;
+            }
+            if (!chunkData.isRecordsNotRead() && chunkData.isDataLoaded()) {
+                return null;
+            }
+            if (chunkData.getBlockCacheInternal(lKey) != null) {
+                return null;
+            }
+        }
+
+        // 区块没有读过库：按主键查一次
+        var q = new RecordKey(DataScope.BLOCK_RECORD);
+        q.addField(FieldKey.SLIMEFUN_ID);
+        q.addCondition(FieldKey.LOCATION, lKey);
+        var rows = getData(q);
+        if (rows.isEmpty()) {
+            return null;
+        }
+        var stored = rows.get(0).get(FieldKey.SLIMEFUN_ID);
+        if (chunkData != null) {
+            chunkData.putUnloadedRecordInternal(lKey, stored);
+        }
+        return stored;
     }
 
     /**
@@ -911,6 +1021,7 @@ public class BlockDataController extends ADataController {
         } else {
             // not force loading
             if (isNewChunk) {
+                chunkData.setRecordsNotRead(true);
                 chunkData.setIsDataLoaded(true);
                 Bukkit.getPluginManager().callEvent(new SlimefunChunkDataLoadEvent(chunkData));
                 return;
@@ -922,6 +1033,7 @@ public class BlockDataController extends ADataController {
         }
 
         loadChunkData(chunkData);
+        chunkData.setRecordsNotRead(false);
 
         // 按区块加载方块数据
 
@@ -935,6 +1047,8 @@ public class BlockDataController extends ADataController {
             var sfId = block.get(FieldKey.SLIMEFUN_ID);
             var sfItem = SlimefunItem.getById(sfId);
             if (sfItem == null) {
+                // 不载入，但记住这个位置有旧行：在这里放新方块会与旧行同主键而写库失败
+                chunkData.putUnloadedRecordInternal(lKey, sfId);
                 return;
             }
 

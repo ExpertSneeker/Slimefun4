@@ -28,6 +28,15 @@ public class SlimefunChunkData extends ADataContainer {
     private final int chunkX;
     private final int chunkZ;
     private final Map<String, SlimefunBlockData> sfBlocks;
+    /**
+     * 库里有记录、但这次没有载入成方块数据的位置（ID 当前未注册等），值为库里的 sf_id。
+     * 这些位置上的持久化行仍然存在；在此放置新方块会与旧行同主键，写库被忽略，所以要先拦下。
+     */
+    private final Map<String, String> unloadedRecords;
+    /**
+     * 本区块是作为新生成区块载入的，没有读库；库里若残留旧行，缓存看不到。
+     */
+    private volatile boolean recordsNotRead;
 
     @ParametersAreNonnullByDefault
     SlimefunChunkData(Chunk chunk) {
@@ -36,6 +45,7 @@ public class SlimefunChunkData extends ADataContainer {
         chunkX = chunk.getX();
         chunkZ = chunk.getZ();
         sfBlocks = new ConcurrentHashMap<>();
+        unloadedRecords = new ConcurrentHashMap<>();
     }
 
     /**
@@ -109,6 +119,30 @@ public class SlimefunChunkData extends ADataContainer {
         return re;
     }
 
+    void putUnloadedRecordInternal(String lKey, String sfId) {
+        unloadedRecords.put(lKey, sfId);
+    }
+
+    void removeUnloadedRecordInternal(String lKey) {
+        unloadedRecords.remove(lKey);
+    }
+
+    @Nullable String getUnloadedRecordInternal(String lKey) {
+        return unloadedRecords.get(lKey);
+    }
+
+    int getUnloadedRecordCount() {
+        return unloadedRecords.size();
+    }
+
+    void setRecordsNotRead(boolean value) {
+        recordsNotRead = value;
+    }
+
+    boolean isRecordsNotRead() {
+        return recordsNotRead;
+    }
+
     void addBlockCacheInternal(SlimefunBlockData data, boolean override) {
         if (override) {
             sfBlocks.put(data.getKey(), data);
@@ -130,6 +164,7 @@ public class SlimefunChunkData extends ADataContainer {
 
     void removeAllCacheInternal() {
         sfBlocks.clear();
+        unloadedRecords.clear();
     }
 
     boolean hasBlockCache(String lKey) {

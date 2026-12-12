@@ -267,6 +267,13 @@ public abstract class ADataController {
         writeExecutor.submit(run);
     }
 
+    /**
+     * 只在主键不存在时插入，返回是否真正写入。见 {@link IDataSourceAdapter#insertIfAbsent(RecordKey, RecordSet)}。
+     */
+    protected boolean insertIfAbsent(RecordKey key, RecordSet data) {
+        return dataAdapter.insertIfAbsent(key, data);
+    }
+
     protected List<RecordSet> getData(RecordKey key) {
         return getData(key, false);
     }

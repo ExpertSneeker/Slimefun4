@@ -181,6 +181,17 @@ public class BlockPlacer extends SlimefunItem {
 
     @ParametersAreNonnullByDefault
     private void placeSlimefunBlock(SlimefunItem sfItem, ItemStack item, Block block, Dispenser dispenser) {
+        var unloaded = Slimefun.getDatabaseManager().getBlockDataController().getUnloadedRecordId(block.getLocation());
+        if (unloaded != null) {
+            // 与玩家放置同理：位置上有未载入的旧记录，新方块写不进库，不放置，物品留在发射器里
+            Slimefun.logger().log(java.util.logging.Level.WARNING, "方块放置器拒绝放置 {0}：{1} 库中已有未载入的旧记录 {2}", new Object[] {
+                sfItem.getId(),
+                com.xzavier0722.mc.plugin.slimefun4.storage.util.LocationUtils.getLocKey(block.getLocation()),
+                unloaded
+            });
+            return;
+        }
+
         BlockPlacerPlaceEvent e = new BlockPlacerPlaceEvent(dispenser.getBlock(), item, block);
         Bukkit.getPluginManager().callEvent(e);
 

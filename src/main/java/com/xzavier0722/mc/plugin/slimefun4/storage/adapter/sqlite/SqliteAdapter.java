@@ -99,6 +99,32 @@ public class SqliteAdapter extends SqlCommonAdapter<SqliteConfig> {
     }
 
     @Override
+    public boolean insertIfAbsent(RecordKey key, RecordSet item) {
+        if (!key.getFields().isEmpty()) {
+            throw new IllegalArgumentException("insertIfAbsent does not accept update fields");
+        }
+        var data = item.getAllValues();
+        var fields = data.keySet();
+        var fieldStr = SqlUtils.buildFieldStr(fields);
+        if (fieldStr.isEmpty()) {
+            throw new IllegalArgumentException("No data provided in RecordSet.");
+        }
+        var valStr = String.join(
+                ", ",
+                fields.stream()
+                        .map(field -> SqlUtils.toSqlValStr(field, data.get(field)))
+                        .toList());
+        return executeUpdate("INSERT OR IGNORE INTO "
+                        + SqlUtils.mapTable(key.getScope())
+                        + " ("
+                        + fieldStr.get()
+                        + ") VALUES ("
+                        + valStr
+                        + ");")
+                > 0;
+    }
+
+    @Override
     public List<RecordSet> getData(RecordKey key, boolean distinct) {
         return executeQuery((distinct ? "SELECT DISTINCT " : "SELECT ")
                 + SqlUtils.buildFieldStr(key.getFields()).orElse("*")
