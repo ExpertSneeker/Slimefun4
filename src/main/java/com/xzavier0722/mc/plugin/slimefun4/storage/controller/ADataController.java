@@ -185,6 +185,11 @@ public abstract class ADataController {
                 forceScopeKey);
     }
 
+    protected void scheduleDeleteTask(
+            ScopeKey scopeKey, RecordKey key, boolean forceScopeKey, @Nullable Consumer<Throwable> onGiveUp) {
+        scheduleWriteTask(scopeKey, key, () -> dataAdapter.deleteData(key), forceScopeKey, onGiveUp);
+    }
+
     protected void scheduleWriteTask(ScopeKey scopeKey, RecordKey key, RecordSet data, boolean forceScopeKey) {
         scheduleWriteTask(scopeKey, key, () -> dataAdapter.setData(key, data), forceScopeKey);
     }
@@ -306,6 +311,10 @@ public abstract class ADataController {
         } finally {
             lock.unlock(scopeKey);
         }
+    }
+
+    protected boolean destroyed() {
+        return destroyed;
     }
 
     protected void checkDestroy() {

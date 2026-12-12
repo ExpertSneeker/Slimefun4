@@ -582,7 +582,30 @@ public class BlockDataController extends ADataController {
 
         var key = new RecordKey(DataScope.BLOCK_RECORD);
         key.addCondition(FieldKey.LOCATION, LocationUtils.getLocKey(l));
-        scheduleDeleteTask(scopeKey, key, true);
+        scheduleDeleteTask(scopeKey, key, true, error -> onBlockDeleteFailed(l, error));
+    }
+
+    /**
+     * 拆除后删库失败（数据库长时间被锁等）。库里会留下已拆方块的记录，重启后成为“幽灵方块”，
+     * 再在此处放方块会按幽灵掉落一次机器物品，造成复制。所以每 60 秒重试，直到删掉为止；
+     * 期间若此处又有新方块进了缓存，就不再删除（新方块写库时会因主键冲突被撤销）。
+     */
+    private void onBlockDeleteFailed(Location l, Throwable error) {
+        var lKey = LocationUtils.getLocKey(l);
+        logger.log(Level.SEVERE, "拆除未能写入数据库，60 秒后重试删除: {0}（{1}）", new Object[] {lKey, error});
+        Slimefun.runSync(
+                () -> {
+                    if (destroyed()) {
+                        return;
+                    }
+                    var chunkData = getChunkDataCache(l, false);
+                    if (chunkData != null && chunkData.getBlockCacheInternal(lKey) != null) {
+                        logger.log(Level.WARNING, "放弃重试删除 {0}：此处已有新方块", lKey);
+                        return;
+                    }
+                    removeBlockDirectly(l);
+                },
+                1200L);
     }
 
     void removeUniversalBlockDirectly(UUID uuid) {
