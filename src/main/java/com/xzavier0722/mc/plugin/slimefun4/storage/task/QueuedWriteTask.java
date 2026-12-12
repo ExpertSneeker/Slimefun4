@@ -1,14 +1,15 @@
 package com.xzavier0722.mc.plugin.slimefun4.storage.task;
 
 import com.xzavier0722.mc.plugin.slimefun4.storage.common.RecordKey;
-import java.util.HashMap;
-import java.util.LinkedList;
-import java.util.Map;
-import java.util.Queue;
+import java.util.LinkedHashMap;
 
 public class QueuedWriteTask implements Runnable {
-    private final Queue<RecordKey> queue = new LinkedList<>();
-    private final Map<RecordKey, Runnable> tasks = new HashMap<>();
+    /**
+     * 按最后一次提交的顺序保存待写任务。同一个键再次提交时，旧任务被替换并移到队尾：
+     * 原先只替换内容、保留旧位置，会让“放置、拆除、再放置”变成“再放置、拆除”，主记录被删掉。
+     */
+    private final LinkedHashMap<RecordKey, Runnable> tasks = new LinkedHashMap<>();
+
     private volatile boolean done = false;
     private volatile boolean aborted = false;
 
@@ -44,9 +45,8 @@ public class QueuedWriteTask implements Runnable {
             return false;
         }
 
-        if (tasks.put(key, next) == null) {
-            return queue.offer(key);
-        }
+        tasks.remove(key);
+        tasks.put(key, next);
         return true;
     }
 
@@ -55,16 +55,18 @@ public class QueuedWriteTask implements Runnable {
     }
 
     private synchronized Runnable next() {
-        var key = queue.poll();
-        if (key == null) {
+        var it = tasks.entrySet().iterator();
+        if (!it.hasNext()) {
             done = true;
             return null;
         }
-        return tasks.remove(key);
+        var next = it.next();
+        it.remove();
+        return next.getValue();
     }
 
     @Override
     public String toString() {
-        return "QueuedWriteTask{" + "queue=" + queue + '}';
+        return "QueuedWriteTask{" + "queue=" + tasks.keySet() + '}';
     }
 }
