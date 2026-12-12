@@ -332,18 +332,19 @@ public class BlockDataController extends ADataController {
                 key,
                 () -> {
                     if (!insertIfAbsent(key, data)) {
-                        onNewBlockNotPersisted(l, lKey, sfId);
+                        onNewBlockNotPersisted(l, lKey, sfId, "库中该位置已有记录");
                     }
                 },
-                true);
+                true,
+                error -> onNewBlockNotPersisted(l, lKey, sfId, "写库出错: " + error));
     }
 
     /**
-     * 新方块的主记录没有写进库（同位置已有旧行）。此时缓存里的方块重启后不会存在，
+     * 新方块的主记录没有写进库（同位置已有旧行，或数据库被锁且重试用尽等写库错误）。此时缓存里的方块重启后不会存在，
      * 继续运行只会让玩家以为机器正常，所以撤销这次放置：方块恢复为空气，机器物品和菜单内容原地掉落，
      * 库里的旧行原样保留，供人工复核。
      */
-    private void onNewBlockNotPersisted(Location l, String lKey, String sfId) {
+    private void onNewBlockNotPersisted(Location l, String lKey, String sfId, String reason) {
         String stored = null;
         try {
             var q = new RecordKey(DataScope.BLOCK_RECORD);
@@ -354,7 +355,9 @@ public class BlockDataController extends ADataController {
         } catch (Throwable ignored) {
             // 只用于日志
         }
-        logger.log(Level.SEVERE, "新方块未能写入数据库，已撤销放置: {0} {1}（库中该位置已有记录: {2}）", new Object[] {sfId, lKey, stored});
+        logger.log(
+                Level.SEVERE, "新方块未能写入数据库，已撤销放置: {0} {1}（{2}；库中该位置现有记录: {3}）", new Object[] {sfId, lKey, reason, stored
+                });
         String finalStored = stored;
         Slimefun.runSync(() -> {
             var chunkData = getChunkDataCache(l, false);

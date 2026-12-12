@@ -17,8 +17,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import javax.annotation.Nullable;
 import javax.annotation.OverridingMethodsMustInvokeSuper;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -188,6 +190,80 @@ public abstract class ADataController {
     }
 
     protected void scheduleWriteTask(ScopeKey scopeKey, RecordKey key, Runnable task, boolean forceScopeKey) {
+        scheduleWriteTask(scopeKey, key, task, forceScopeKey, null);
+    }
+
+    /**
+     * 数据库被锁（例如外部备份或其他工具占着写锁）时的重试间隔。连同驱动自带的等待，总共约 30 秒。
+     * 重试在当前位置的写队列里原地进行，不打乱同一位置写入的先后顺序。
+     */
+    private static final long[] LOCKED_RETRY_DELAYS_MS = {500, 1000, 2000, 4000, 8000};
+
+    static boolean isLockedError(Throwable error) {
+        for (var cause = error; cause != null; cause = cause.getCause()) {
+            var msg = cause.getMessage();
+            if (msg != null
+                    && (msg.contains("SQLITE_BUSY")
+                            || msg.contains("SQLITE_LOCKED")
+                            || msg.contains("database is locked"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Runnable retryWhenLocked(RecordKey key, Runnable task, @Nullable Consumer<Throwable> onGiveUp) {
+        return () -> {
+            int attempt = 0;
+            while (true) {
+                try {
+                    task.run();
+                    if (attempt > 0) {
+                        Slimefun.logger().log(Level.INFO, "数据库解锁后写入成功（重试 {0} 次）: {1}", new Object[] {attempt, key});
+                    }
+                    return;
+                } catch (RuntimeException e) {
+                    if (isLockedError(e) && attempt < LOCKED_RETRY_DELAYS_MS.length) {
+                        Slimefun.logger().log(Level.WARNING, "数据库被锁，{0} 毫秒后重试写入（第 {1} 次）: {2}", new Object[] {
+                            LOCKED_RETRY_DELAYS_MS[attempt], attempt + 1, key
+                        });
+                        try {
+                            Thread.sleep(LOCKED_RETRY_DELAYS_MS[attempt++]);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            giveUp(onGiveUp, e);
+                            throw e;
+                        }
+                        continue;
+                    }
+                    giveUp(onGiveUp, e);
+                    throw e;
+                }
+            }
+        };
+    }
+
+    private static void giveUp(@Nullable Consumer<Throwable> onGiveUp, Throwable e) {
+        if (onGiveUp == null) {
+            return;
+        }
+        try {
+            onGiveUp.accept(e);
+        } catch (Throwable t) {
+            Slimefun.logger().log(Level.SEVERE, "写入失败后的处理出错", t);
+        }
+    }
+
+    /**
+     * 同 {@link #scheduleWriteTask(ScopeKey, RecordKey, Runnable, boolean)}，最终写入失败（重试用尽或非锁错误）时调用 onGiveUp。
+     */
+    protected void scheduleWriteTask(
+            ScopeKey scopeKey,
+            RecordKey key,
+            Runnable rawTask,
+            boolean forceScopeKey,
+            @Nullable Consumer<Throwable> onGiveUp) {
+        var task = retryWhenLocked(key, rawTask, onGiveUp);
         lock.lock(scopeKey);
 
         // log.info("schedule write scope [{}], key [{}]", scopeKey, key);
