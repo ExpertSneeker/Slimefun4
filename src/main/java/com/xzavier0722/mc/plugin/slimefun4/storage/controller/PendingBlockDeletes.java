@@ -160,8 +160,13 @@ final class PendingBlockDeletes {
         }
     }
 
-    /** 追加一行到同目录的归档文件，删除幽灵行之前保存它的全部内容 */
-    void archive(String line) {
+    private final java.util.Set<String> archived = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** 追加一行到同目录的归档文件，删除幽灵行之前保存它的全部内容；同一位置同一内容只记一次 */
+    void archive(String lKey, String fingerprint, String line) {
+        if (!archived.add(lKey + "|" + fingerprint)) {
+            return;
+        }
         var log = file.resolveSibling(file.getFileName().toString().replace(".tsv", "") + "-archive.log");
         try {
             Files.writeString(

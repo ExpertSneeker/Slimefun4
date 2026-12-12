@@ -96,6 +96,9 @@ public class BlockDataController extends ADataController {
 
     /** 拆除后没能删掉的方块记录，见 {@link PendingBlockDeletes} */
     private PendingBlockDeletes pendingDeletes;
+
+    /** 正在排队或等待重试删除的待删位置，避免区块多次载入时重复排出多条重试 */
+    private final Set<String> retryingDeletes = ConcurrentHashMap.newKeySet();
     /**
      * 全局控制器加载数据锁
      *
@@ -696,6 +699,9 @@ public class BlockDataController extends ADataController {
         if (destroyed() || entry.isManual() || pendingDeletes.get(entry.lKey()) == null) {
             return;
         }
+        if (!retryingDeletes.add(entry.lKey())) {
+            return;
+        }
         var l = LocationUtils.toLocation(entry.lKey());
         var scopeKey = new LocationKey(DataScope.NONE, l);
         var key = new RecordKey(DataScope.BLOCK_RECORD);
@@ -709,25 +715,32 @@ public class BlockDataController extends ADataController {
                     if (row == null) {
                         pendingDeletes.remove(entry.lKey());
                         clearUnloadedMark(l, entry.lKey());
+                        retryingDeletes.remove(entry.lKey());
                         logger.log(Level.INFO, "待删记录已不在库中，移出清单: {0}", entry.lKey());
                         return;
                     }
                     if (!row.sfId().equals(entry.sfId()) || !row.fingerprint().equals(entry.fingerprint())) {
                         pendingDeletes.put(entry.withStatus(PendingBlockDeletes.MANUAL));
+                        retryingDeletes.remove(entry.lKey());
                         logger.log(Level.SEVERE, "待删记录与取证时不一致，不删除，需人工核验: {0}（清单 {1}，库中 {2}）", new Object[] {
                             entry.lKey(), entry.sfId(), row.sfId()
                         });
                         return;
                     }
-                    pendingDeletes.archive(System.currentTimeMillis() + "\t" + entry.lKey() + "\t" + row.fingerprint()
-                            + "\t" + row.dump());
+                    pendingDeletes.archive(
+                            entry.lKey(),
+                            row.fingerprint(),
+                            System.currentTimeMillis() + "\t" + entry.lKey() + "\t" + row.fingerprint() + "\t"
+                                    + row.dump());
                     deleteDataDirectly(key);
                     pendingDeletes.remove(entry.lKey());
                     clearUnloadedMark(l, entry.lKey());
+                    retryingDeletes.remove(entry.lKey());
                     logger.log(Level.WARNING, "已删除拆除后残留的方块记录: {0} {1}", new Object[] {entry.lKey(), entry.sfId()});
                 },
                 true,
                 error -> {
+                    retryingDeletes.remove(entry.lKey());
                     logger.log(Level.SEVERE, "重试删除失败，60 秒后再试: {0}（{1}）", new Object[] {entry.lKey(), error});
                     Slimefun.runSync(() -> retryPendingDelete(entry), 1200L);
                 });
