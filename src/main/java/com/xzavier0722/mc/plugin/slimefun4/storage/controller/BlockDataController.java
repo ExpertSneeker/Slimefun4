@@ -25,6 +25,10 @@ import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import io.github.bakedlibs.dough.blocks.BlockPosition;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -34,6 +38,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import javax.annotation.Nonnull;
@@ -82,6 +87,15 @@ public class BlockDataController extends ADataController {
      * 方块物品栏快照
      */
     private final Map<String, InvSnapshot> invSnapshots;
+
+    /** 写库失败、需要在下一次保存时重写的物品栏槽位 */
+    private final Map<String, Set<Integer>> failedInvSlots = new ConcurrentHashMap<>();
+
+    /** 停服时写线程交来的主线程收尾工作，见 {@link #onShutdownWait()} */
+    private final ConcurrentLinkedQueue<Runnable> shutdownSyncTasks = new ConcurrentLinkedQueue<>();
+
+    /** 拆除后没能删掉的方块记录，见 {@link PendingBlockDeletes} */
+    private PendingBlockDeletes pendingDeletes;
     /**
      * 全局控制器加载数据锁
      *
@@ -124,6 +138,8 @@ public class BlockDataController extends ADataController {
     @Override
     public void init(IDataSourceAdapter<?> dataAdapter, int maxReadThread, int maxWriteThread) {
         super.init(dataAdapter, maxReadThread, maxWriteThread);
+        this.pendingDeletes =
+                new PendingBlockDeletes(Path.of("data-storage", "Slimefun", "block-storage-pending-deletes.tsv"));
         this.chunkDataLoadMode = Slimefun.getDatabaseManager().getChunkDataLoadMode();
         initLoadData();
     }
@@ -359,7 +375,7 @@ public class BlockDataController extends ADataController {
                 Level.SEVERE, "新方块未能写入数据库，已撤销放置: {0} {1}（{2}；库中该位置现有记录: {3}）", new Object[] {sfId, lKey, reason, stored
                 });
         String finalStored = stored;
-        Slimefun.runSync(() -> {
+        runSyncOrDefer(() -> {
             var chunkData = getChunkDataCache(l, false);
             if (chunkData == null) {
                 return;
@@ -406,6 +422,10 @@ public class BlockDataController extends ADataController {
     @Nullable public String getUnloadedRecordId(@Nonnull Location l) {
         checkDestroy();
         var lKey = LocationUtils.getLocKey(l);
+        var pending = pendingDeletes == null ? null : pendingDeletes.get(lKey);
+        if (pending != null) {
+            return pending.sfId();
+        }
         var chunkData = getChunkDataCache(l, false);
         if (chunkData != null) {
             var known = chunkData.getUnloadedRecordInternal(lKey);
@@ -474,6 +494,7 @@ public class BlockDataController extends ADataController {
         }
         // fix issue # 992 # 1099
         invSnapshots.remove(removed.getKey());
+        failedInvSlots.remove(removed.getKey());
 
         if (!removed.isDataLoaded()) {
             return;
@@ -576,36 +597,177 @@ public class BlockDataController extends ADataController {
     }
 
     void removeBlockDirectly(Location l) {
+        removeBlockDirectly(l, null);
+    }
+
+    void removeBlockDirectly(Location l, @Nullable String sfId) {
         checkDestroy();
         var scopeKey = new LocationKey(DataScope.NONE, l);
         removeDelayedDataUpdates(scopeKey);
 
+        var lKey = LocationUtils.getLocKey(l);
         var key = new RecordKey(DataScope.BLOCK_RECORD);
-        key.addCondition(FieldKey.LOCATION, LocationUtils.getLocKey(l));
-        scheduleDeleteTask(scopeKey, key, true, error -> onBlockDeleteFailed(l, error));
+        key.addCondition(FieldKey.LOCATION, lKey);
+        scheduleDeleteTask(scopeKey, key, true, error -> onBlockDeleteFailed(l, lKey, sfId, error));
+    }
+
+    /** 库中某位置方块记录的 ID 与内容指纹（主记录、全部数据、全部物品栏），没有记录时为 null */
+    private record RowSnapshot(String sfId, String fingerprint, String dump) {}
+
+    @Nullable private RowSnapshot readRow(String lKey) {
+        var q = new RecordKey(DataScope.BLOCK_RECORD);
+        q.addField(FieldKey.SLIMEFUN_ID);
+        q.addCondition(FieldKey.LOCATION, lKey);
+        var rec = getData(q);
+        if (rec.isEmpty()) {
+            return null;
+        }
+        var sfId = rec.get(0).get(FieldKey.SLIMEFUN_ID);
+        var parts = new ArrayList<String>();
+        var d = new RecordKey(DataScope.BLOCK_DATA);
+        d.addField(FieldKey.DATA_KEY);
+        d.addField(FieldKey.DATA_VALUE);
+        d.addCondition(FieldKey.LOCATION, lKey);
+        getData(d).forEach(r -> parts.add("d:" + r.get(FieldKey.DATA_KEY) + "=" + r.get(FieldKey.DATA_VALUE)));
+        var inv = new RecordKey(DataScope.BLOCK_INVENTORY);
+        inv.addField(FieldKey.INVENTORY_SLOT);
+        inv.addField(FieldKey.INVENTORY_ITEM);
+        inv.addCondition(FieldKey.LOCATION, lKey);
+        getData(inv)
+                .forEach(r -> parts.add("i:" + r.get(FieldKey.INVENTORY_SLOT) + "=" + r.get(FieldKey.INVENTORY_ITEM)));
+        parts.sort(null);
+        var dump = sfId + "|" + String.join("|", parts);
+        try {
+            var md = MessageDigest.getInstance("SHA-256");
+            var hex = new StringBuilder();
+            for (byte b : md.digest(dump.getBytes(StandardCharsets.UTF_8))) {
+                hex.append(String.format("%02x", b));
+            }
+            return new RowSnapshot(sfId, hex.toString(), dump);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**
-     * 拆除后删库失败（数据库长时间被锁等）。库里会留下已拆方块的记录，重启后成为“幽灵方块”，
-     * 再在此处放方块会按幽灵掉落一次机器物品，造成复制。所以每 60 秒重试，直到删掉为止；
-     * 期间若此处又有新方块进了缓存，就不再删除（新方块写库时会因主键冲突被撤销）。
+     * 拆除后删库失败（数据库长时间被锁等）。库里会留下已拆方块的记录：不处理的话，重启后它会被载入成“幽灵方块”，
+     * 再在此处放方块会按幽灵掉落一次机器物品，造成复制。
+     * 所以先把这一行记进 {@link PendingBlockDeletes}（落盘，停服、崩溃后仍在），在此期间拒绝在这格放 Slimefun 方块；
+     * 然后每 60 秒重试删除，核对 ID 和行指纹一致才删。重启后由载入区块时继续处理。
      */
-    private void onBlockDeleteFailed(Location l, Throwable error) {
-        var lKey = LocationUtils.getLocKey(l);
-        logger.log(Level.SEVERE, "拆除未能写入数据库，60 秒后重试删除: {0}（{1}）", new Object[] {lKey, error});
-        Slimefun.runSync(
+    private void onBlockDeleteFailed(Location l, String lKey, @Nullable String sfId, Throwable error) {
+        String status = PendingBlockDeletes.PENDING;
+        String storedId = sfId == null ? PendingBlockDeletes.UNKNOWN : sfId;
+        String fingerprint = PendingBlockDeletes.UNKNOWN;
+        try {
+            var row = readRow(lKey);
+            if (row == null) {
+                logger.log(Level.WARNING, "拆除时删库报错，但库里已没有该记录: {0}（{1}）", new Object[] {lKey, error});
+                return;
+            }
+            fingerprint = row.fingerprint();
+            if (sfId != null && !sfId.equals(row.sfId())) {
+                status = PendingBlockDeletes.MANUAL;
+            }
+            storedId = row.sfId();
+        } catch (Throwable t) {
+            status = PendingBlockDeletes.MANUAL;
+        }
+        var entry = new PendingBlockDeletes.Entry(
+                lKey,
+                LocationUtils.getChunkKey(l.getChunk()),
+                storedId,
+                fingerprint,
+                System.currentTimeMillis(),
+                status);
+        pendingDeletes.put(entry);
+        if (entry.isManual()) {
+            logger.log(Level.SEVERE, "拆除未能写入数据库，且无法确认库中记录归属，需人工核验: {0}（拆除的是 {1}，库中是 {2}；{3}）", new Object[] {
+                lKey, sfId, storedId, error
+            });
+            return;
+        }
+        logger.log(Level.SEVERE, "拆除未能写入数据库，已记入待删清单，60 秒后重试删除: {0} {1}（{2}）", new Object[] {lKey, storedId, error});
+        Slimefun.runSync(() -> retryPendingDelete(entry), 1200L);
+    }
+
+    /** 核对后删除待删清单里的一行：库中仍是同一 ID、同一指纹才删，删前把整行内容写进归档 */
+    private void retryPendingDelete(PendingBlockDeletes.Entry entry) {
+        if (destroyed() || entry.isManual() || pendingDeletes.get(entry.lKey()) == null) {
+            return;
+        }
+        var l = LocationUtils.toLocation(entry.lKey());
+        var scopeKey = new LocationKey(DataScope.NONE, l);
+        var key = new RecordKey(DataScope.BLOCK_RECORD);
+        key.addCondition(FieldKey.LOCATION, entry.lKey());
+        key.addCondition(FieldKey.SLIMEFUN_ID, entry.sfId());
+        scheduleWriteTask(
+                scopeKey,
+                key,
                 () -> {
-                    if (destroyed()) {
+                    var row = readRow(entry.lKey());
+                    if (row == null) {
+                        pendingDeletes.remove(entry.lKey());
+                        clearUnloadedMark(l, entry.lKey());
+                        logger.log(Level.INFO, "待删记录已不在库中，移出清单: {0}", entry.lKey());
                         return;
                     }
-                    var chunkData = getChunkDataCache(l, false);
-                    if (chunkData != null && chunkData.getBlockCacheInternal(lKey) != null) {
-                        logger.log(Level.WARNING, "放弃重试删除 {0}：此处已有新方块", lKey);
+                    if (!row.sfId().equals(entry.sfId()) || !row.fingerprint().equals(entry.fingerprint())) {
+                        pendingDeletes.put(entry.withStatus(PendingBlockDeletes.MANUAL));
+                        logger.log(Level.SEVERE, "待删记录与取证时不一致，不删除，需人工核验: {0}（清单 {1}，库中 {2}）", new Object[] {
+                            entry.lKey(), entry.sfId(), row.sfId()
+                        });
                         return;
                     }
-                    removeBlockDirectly(l);
+                    pendingDeletes.archive(System.currentTimeMillis() + "\t" + entry.lKey() + "\t" + row.fingerprint()
+                            + "\t" + row.dump());
+                    deleteDataDirectly(key);
+                    pendingDeletes.remove(entry.lKey());
+                    clearUnloadedMark(l, entry.lKey());
+                    logger.log(Level.WARNING, "已删除拆除后残留的方块记录: {0} {1}", new Object[] {entry.lKey(), entry.sfId()});
                 },
-                1200L);
+                true,
+                error -> {
+                    logger.log(Level.SEVERE, "重试删除失败，60 秒后再试: {0}（{1}）", new Object[] {entry.lKey(), error});
+                    Slimefun.runSync(() -> retryPendingDelete(entry), 1200L);
+                });
+    }
+
+    private void clearUnloadedMark(Location l, String lKey) {
+        var chunkData = getChunkDataCache(l, false);
+        if (chunkData != null) {
+            chunkData.removeUnloadedRecordInternal(lKey);
+        }
+    }
+
+    /** 主线程任务：插件正常运行时排进调度器；停服中（调度器已不接受任务）交给 {@link #onShutdownWait()} 执行 */
+    private void runSyncOrDefer(Runnable task) {
+        var plugin = Slimefun.instance();
+        if (plugin != null && plugin.isEnabled()) {
+            Slimefun.runSync(task);
+            return;
+        }
+        if (plugin == null) {
+            // 单元测试
+            task.run();
+            return;
+        }
+        shutdownSyncTasks.add(task);
+    }
+
+    @Override
+    protected void onShutdownWait() {
+        if (!Bukkit.isPrimaryThread()) {
+            return;
+        }
+        Runnable task;
+        while ((task = shutdownSyncTasks.poll()) != null) {
+            try {
+                task.run();
+            } catch (Throwable t) {
+                logger.log(Level.SEVERE, "停服时执行收尾任务出错", t);
+            }
+        }
     }
 
     void removeUniversalBlockDirectly(UUID uuid) {
@@ -1068,9 +1230,29 @@ public class BlockDataController extends ADataController {
         key.addField(FieldKey.SLIMEFUN_ID);
         key.addCondition(FieldKey.CHUNK, chunkData.getKey());
 
+        var pendingHere = pendingDeletes.inChunk(chunkData.getKey());
+        var seen = new HashSet<String>();
         getData(key).forEach(block -> {
             var lKey = block.get(FieldKey.LOCATION);
             var sfId = block.get(FieldKey.SLIMEFUN_ID);
+            seen.add(lKey);
+            var pending = pendingHere.isEmpty() ? null : pendingDeletes.get(lKey);
+            if (pending != null) {
+                // 已拆机器没删掉的行：不载入（避免幽灵方块重复掉落），拒绝在此放置，核对后删除
+                chunkData.putUnloadedRecordInternal(lKey, sfId);
+                if (pending.isManual()) {
+                    logger.log(Level.SEVERE, "待删清单中的记录需人工核验，暂不载入: {0} {1}", new Object[] {lKey, sfId});
+                } else if (!pending.sfId().equals(sfId)) {
+                    pendingDeletes.put(pending.withStatus(PendingBlockDeletes.MANUAL));
+                    logger.log(Level.SEVERE, "待删清单与库中记录 ID 不同，暂不载入，需人工核验: {0}（清单 {1}，库中 {2}）", new Object[] {
+                        lKey, pending.sfId(), sfId
+                    });
+                } else {
+                    logger.log(Level.WARNING, "载入区块时发现拆除后残留的记录，不载入，核对后删除: {0} {1}", new Object[] {lKey, sfId});
+                    retryPendingDelete(pending);
+                }
+                return;
+            }
             var sfItem = SlimefunItem.getById(sfId);
             if (sfItem == null) {
                 // 不载入，但记住这个位置有旧行：在这里放新方块会与旧行同主键而写库失败
@@ -1086,6 +1268,13 @@ public class BlockDataController extends ADataController {
                 scheduleReadTask(() -> loadBlockData(blockData));
             }
         });
+        for (var p : pendingHere) {
+            if (!seen.contains(p.lKey())) {
+                // 删除其实已经生效（例如删完还没来得及更新清单就停服了）
+                pendingDeletes.remove(p.lKey());
+                logger.log(Level.INFO, "待删记录已不在库中，移出清单: {0}", p.lKey());
+            }
+        }
 
         Bukkit.getPluginManager().callEvent(new SlimefunChunkDataLoadEvent(chunkData));
     }
@@ -1450,6 +1639,11 @@ public class BlockDataController extends ADataController {
         }
 
         var changed = InvStorageUtils.getChangedSlots(lastSave, newInv);
+        var failed = failedInvSlots.remove(blockData.getKey());
+        if (failed != null) {
+            changed = new HashSet<>(changed);
+            changed.addAll(failed);
+        }
         if (changed.isEmpty()) {
             return;
         }
@@ -1576,16 +1770,17 @@ public class BlockDataController extends ADataController {
 
     private void scheduleBlockInvUpdate(ScopeKey scopeKey, RecordKey reqKey, String lKey, ItemStack[] inv, int slot) {
         var item = inv != null && slot < inv.length ? inv[slot] : null;
+        java.util.function.Consumer<Throwable> onGiveUp = error -> onInvWriteFailed(lKey, slot, error);
 
         if (item == null) {
-            scheduleDeleteTask(scopeKey, reqKey, true);
+            scheduleDeleteTask(scopeKey, reqKey, true, onGiveUp);
         } else {
             try {
                 var data = new RecordSet();
                 data.put(FieldKey.LOCATION, lKey);
                 data.put(FieldKey.INVENTORY_SLOT, slot + "");
                 data.put(FieldKey.INVENTORY_ITEM, item);
-                scheduleWriteTask(scopeKey, reqKey, data, true);
+                scheduleWriteTask(scopeKey, reqKey, () -> setData(reqKey, data), true, onGiveUp);
             } catch (IllegalArgumentException e) {
                 Slimefun.logger().log(Level.WARNING, e.getMessage());
             }
@@ -1684,16 +1879,53 @@ public class BlockDataController extends ADataController {
     }
 
     private void scheduleBlockDataUpdate(ScopeKey scopeKey, RecordKey reqKey, String lKey, String key, String val) {
+        java.util.function.Consumer<Throwable> onGiveUp = error -> onBlockDataWriteFailed(lKey, key, error);
         if (val == null) {
-            scheduleDeleteTask(scopeKey, reqKey, false);
+            scheduleDeleteTask(scopeKey, reqKey, false, onGiveUp);
         } else {
             var data = new RecordSet();
             reqKey.addField(FieldKey.DATA_VALUE);
             data.put(FieldKey.LOCATION, lKey);
             data.put(FieldKey.DATA_KEY, key);
             data.put(FieldKey.DATA_VALUE, DataUtils.blockDataBase64(val));
-            scheduleWriteTask(scopeKey, reqKey, data, true);
+            scheduleWriteTask(scopeKey, reqKey, () -> setData(reqKey, data), true, onGiveUp);
         }
+    }
+
+    @Nullable private SlimefunBlockData cachedBlock(String lKey) {
+        var l = LocationUtils.toLocation(lKey);
+        var chunkData = getChunkDataCache(l, false);
+        return chunkData == null ? null : chunkData.getBlockCacheInternal(lKey);
+    }
+
+    /**
+     * 物品栏某格写库失败：快照已按新内容更新，不处理的话以后不会再写这一格，重启后库里是旧物品（可能复制或丢失）。
+     * 记下这一格并把菜单标脏，下一次保存（自动保存或停服保存）时重写。
+     */
+    private void onInvWriteFailed(String lKey, int slot, Throwable error) {
+        failedInvSlots.computeIfAbsent(lKey, k -> ConcurrentHashMap.newKeySet()).add(slot);
+        var cached = cachedBlock(lKey);
+        var menu = cached == null ? null : cached.getBlockMenu();
+        if (menu != null) {
+            menu.markDirty();
+        }
+        logger.log(Level.SEVERE, "物品栏写库失败，下次保存时重写: {0} 第 {1} 格（{2}）", new Object[] {lKey, slot, error});
+    }
+
+    /** 方块数据（能量、进度等）写库失败：60 秒后按当时的值重新写一次；停服中无法再排任务，只记日志 */
+    private void onBlockDataWriteFailed(String lKey, String key, Throwable error) {
+        logger.log(Level.SEVERE, "方块数据写库失败，60 秒后按当时的值重写: {0} {1}（{2}）", new Object[] {lKey, key, error});
+        Slimefun.runSync(
+                () -> {
+                    if (destroyed()) {
+                        return;
+                    }
+                    var cached = cachedBlock(lKey);
+                    if (cached != null && cached.isDataLoaded()) {
+                        scheduleDelayedBlockDataUpdate(cached, key);
+                    }
+                },
+                1200L);
     }
 
     private void scheduleUniversalDataUpdate(ScopeKey scopeKey, RecordKey reqKey, String uuid, String key, String val) {

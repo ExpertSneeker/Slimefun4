@@ -150,11 +150,15 @@ public abstract class ADataController {
                 TimeUnit.SECONDS.sleep(1);
                 var currentTask = scheduledWriteTasks.size();
 
+                onShutdownWait();
+
                 if (pendingTask == currentTask) {
                     if (timer.peek() / 1000 > 10) {
                         Slimefun.logger().log(Level.WARNING, "检测到耗时保存任务, 请将下面的线程堆栈 完整 发送给开发者以便定位问题: ");
                         Slimefun.logger()
                                 .log(Level.WARNING, Slimefun.getProfiler().snapshotThreads());
+                        // 数据库被锁时停服会持续等待，每 10 秒打印一次即可
+                        timer.reset();
                     }
                 } else {
                     timer.reset();
@@ -163,12 +167,23 @@ public abstract class ADataController {
                 pendingTask = scheduledWriteTasks.size();
             }
 
+            onShutdownWait();
             logger.info("数据保存完成.");
         } catch (InterruptedException e) {
             logger.log(Level.WARNING, "Exception thrown while saving data: ", e);
         }
         writeExecutor.shutdownNow();
         dataAdapter = null;
+    }
+
+    /**
+     * 停服等待写队列清空时，在主线程上每秒调用一次。插件已停用、无法再排同步任务，
+     * 写线程交来的主线程收尾工作（例如撤销没写进库的放置）在这里执行。
+     */
+    protected void onShutdownWait() {}
+
+    protected void deleteDataDirectly(RecordKey key) {
+        dataAdapter.deleteData(key);
     }
 
     protected boolean hasScheduledWrite(ScopeKey key) {
@@ -204,6 +219,13 @@ public abstract class ADataController {
      */
     private static final long[] LOCKED_RETRY_DELAYS_MS = {500, 1000, 2000, 4000, 8000};
 
+    /**
+     * 停服时数据库仍被锁：此时放弃写入，物品栏、拆除、放置都会在重启后与世界不一致，所以继续等待，
+     * 每 8 秒重试一次，最长等这么多秒（系统属性 slimefun.storage.shutdownLockWaitSeconds，默认 300）。
+     */
+    private static final long SHUTDOWN_LOCK_WAIT_MS =
+            Long.getLong("slimefun.storage.shutdownLockWaitSeconds", 300L) * 1000L;
+
     static boolean isLockedError(Throwable error) {
         for (var cause = error; cause != null; cause = cause.getCause()) {
             var msg = cause.getMessage();
@@ -220,6 +242,7 @@ public abstract class ADataController {
     private Runnable retryWhenLocked(RecordKey key, Runnable task, @Nullable Consumer<Throwable> onGiveUp) {
         return () -> {
             int attempt = 0;
+            long shutdownWaited = 0;
             while (true) {
                 try {
                     task.run();
@@ -228,6 +251,24 @@ public abstract class ADataController {
                     }
                     return;
                 } catch (RuntimeException e) {
+                    if (isLockedError(e)
+                            && attempt >= LOCKED_RETRY_DELAYS_MS.length
+                            && destroyed
+                            && shutdownWaited < SHUTDOWN_LOCK_WAIT_MS) {
+                        Slimefun.logger().log(Level.WARNING, "停服中数据库仍被锁，继续等待后重试写入（已等 {0} 秒）: {1}", new Object[] {
+                            shutdownWaited / 1000, key
+                        });
+                        try {
+                            Thread.sleep(8000);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            giveUp(onGiveUp, e);
+                            throw e;
+                        }
+                        shutdownWaited += 8000;
+                        attempt++;
+                        continue;
+                    }
                     if (isLockedError(e) && attempt < LOCKED_RETRY_DELAYS_MS.length) {
                         Slimefun.logger().log(Level.WARNING, "数据库被锁，{0} 毫秒后重试写入（第 {1} 次）: {2}", new Object[] {
                             LOCKED_RETRY_DELAYS_MS[attempt], attempt + 1, key

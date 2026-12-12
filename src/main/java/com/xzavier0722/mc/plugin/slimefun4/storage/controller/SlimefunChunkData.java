@@ -115,7 +115,7 @@ public class SlimefunChunkData extends ADataContainer {
             }
             sfBlocks.put(lKey, INVALID_BLOCK_DATA);
         }
-        Slimefun.getDatabaseManager().getBlockDataController().removeBlockDirectly(l);
+        Slimefun.getDatabaseManager().getBlockDataController().removeBlockDirectly(l, re == null ? null : re.getSfId());
         return re;
     }
 
