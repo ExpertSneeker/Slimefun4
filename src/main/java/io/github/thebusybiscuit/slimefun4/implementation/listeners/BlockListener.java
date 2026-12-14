@@ -161,6 +161,21 @@ public class BlockListener implements Listener {
         }
     }
 
+    // The primary break runs after the tool. Do not let an extra block's physics
+    // turn a still-registered plant into a vanilla drop in the meantime.
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void protectPlantSupports(ExplosiveToolBreakBlocksEvent e) {
+        var abovePrimary = e.getPrimaryBlock().getRelative(BlockFace.UP);
+        e.getAdditionalBlocks().removeIf(block -> {
+            if (StoredPlant.find(block.getRelative(BlockFace.UP)) != null) {
+                return true;
+            }
+            var plant = StoredPlant.find(block);
+            // The primary support's break owns the plant directly above it.
+            return plant != null && (block.equals(abovePrimary) || !plant.authorize(e.getPlayer(), e.getItemInHand()));
+        });
+    }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onExplosiveToolBlockBreak(ExplosiveToolBreakBlocksEvent e) {
         for (Block block : e.getAdditionalBlocks()) {
@@ -275,6 +290,12 @@ public class BlockListener implements Listener {
             }
         }
 
+        var plant = StoredPlant.find(block.getRelative(BlockFace.UP));
+        if (plant != null && !plant.authorize(e.getPlayer(), heldItem)) {
+            e.setCancelled(true);
+            return;
+        }
+
         var blockData = stored != null && isStaleMarsMaterial(block, stored.getSfId()) ? null : stored;
         var sfItem = blockData == null ? null : storedItem;
         List<ItemStack> drops = new ArrayList<>();
@@ -287,7 +308,24 @@ public class BlockListener implements Listener {
         if (!e.isCancelled()) {
             // Checks for Slimefun sensitive blocks above, using Slimefun Tags
             // TODO: merge this with the vanilla sensitive block check (when 1.18- is dropped)
-            checkForSensitiveBlockAbove(e.getPlayer(), e.getBlock(), heldItem);
+            if (plant != null) {
+                if (!plant.isCurrent()) {
+                    e.setCancelled(true);
+                    return;
+                }
+                var indirect = new BlockBreakEvent(plant.block(), e.getPlayer());
+                indirect.setDropItems(e.isDropItems());
+                List<ItemStack> plantDrops = new ArrayList<>();
+                callBlockHandler(indirect, heldItem, plantDrops);
+                if (indirect.isCancelled()) {
+                    e.setCancelled(true);
+                    return;
+                }
+                plant.block().setType(Material.AIR);
+                dropItems(indirect, heldItem, plant.block(), plant.item(), plantDrops);
+            } else {
+                checkForSensitiveBlockAbove(e.getPlayer(), e.getBlock(), heldItem);
+            }
 
             if (blockData == null || blockData.isPendingRemove()) {
                 dropItems(e, heldItem, block, sfItem, drops);
