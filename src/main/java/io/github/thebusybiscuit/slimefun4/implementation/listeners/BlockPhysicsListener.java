@@ -10,6 +10,7 @@ import javax.annotation.Nonnull;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.Skull;
 import org.bukkit.block.data.type.Piston;
 import org.bukkit.entity.FallingBlock;
@@ -97,6 +98,7 @@ public class BlockPhysicsListener implements Listener {
         } else {
             for (Block b : e.getBlocks()) {
                 if (StorageCacheUtils.hasSlimefunBlock(b.getLocation())
+                        || StoredPlant.find(b.getRelative(BlockFace.UP)) != null
                         || (b.getRelative(e.getDirection()).getType() == Material.AIR
                                 && StorageCacheUtils.hasSlimefunBlock(
                                         b.getRelative(e.getDirection()).getLocation()))) {
@@ -114,6 +116,7 @@ public class BlockPhysicsListener implements Listener {
         } else if (e.isSticky()) {
             for (Block b : e.getBlocks()) {
                 if (StorageCacheUtils.hasSlimefunBlock(b.getLocation())
+                        || StoredPlant.find(b.getRelative(BlockFace.UP)) != null
                         || (b.getRelative(e.getDirection()).getType() == Material.AIR
                                 && StorageCacheUtils.hasSlimefunBlock(
                                         b.getRelative(e.getDirection()).getLocation()))) {
