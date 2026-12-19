@@ -1,5 +1,6 @@
 package io.github.thebusybiscuit.slimefun4.api.researches;
 
+import city.norain.slimefun4.VaultIntegration;
 import io.github.thebusybiscuit.slimefun4.api.events.ResearchUnlockEvent;
 import io.github.thebusybiscuit.slimefun4.api.player.PlayerProfile;
 import io.github.thebusybiscuit.slimefun4.core.guide.options.SlimefunGuideSettings;
@@ -11,6 +12,7 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import org.apache.commons.lang.Validate;
 import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 import org.bukkit.entity.Player;
 
 /**
@@ -101,6 +103,59 @@ public class PlayerResearchTask implements Consumer<PlayerProfile> {
                             (RESEARCH_PROGRESS.length + 1) * 20L);
                 }
             }
+        }
+    }
+
+    /** Claim a single in-flight purchase before events. Charge and grant together on the main thread. */
+    void purchase(Player p, PlayerProfile profile, boolean free) {
+        var busy = Slimefun.getRegistry().getCurrentlyResearchingPlayers();
+        var id = p.getUniqueId();
+        if (!busy.add(id)) return;
+        boolean scheduled = false;
+        try {
+            var event = new ResearchUnlockEvent(p, research);
+            Bukkit.getPluginManager().callEvent(event);
+            if (event.isCancelled()) return;
+            boolean money = VaultIntegration.isEnabled();
+            Runnable finish = () -> {
+                try {
+                    if (!p.isOnline()
+                            || PlayerProfile.find(p).orElse(null) != profile
+                            || profile.hasUnlocked(research)
+                            || !research.isEnabled()) return;
+                    if (free) {
+                        if (p.getGameMode() != GameMode.CREATIVE
+                                || !Slimefun.getConfigManager().isFreeCreativeResearchingEnabled()) return;
+                    } else {
+                        if (!research.canUnlock(p) || money != VaultIntegration.isEnabled()) return;
+                        if (money) {
+                            if (!VaultIntegration.tryWithdraw(p, research.getCurrencyCost())) return;
+                        } else {
+                            int cost = research.getLevelCost();
+                            if (cost < 0 || p.getLevel() < cost) return;
+                            p.setLevel(p.getLevel() - cost);
+                        }
+                    }
+                    unlockResearch(p, profile);
+                } finally {
+                    busy.remove(id);
+                }
+            };
+            if (isInstant) {
+                finish.run();
+            } else {
+                Slimefun.getLocalization()
+                        .sendMessage(
+                                p,
+                                "messages.research.start",
+                                true,
+                                msg -> msg.replace(PLACEHOLDER, research.getName(p)));
+                sendUpdateMessage(p);
+                Slimefun.runSync(finish, (RESEARCH_PROGRESS.length + 1) * 20L);
+                scheduled = true;
+            }
+        } finally {
+            if (!scheduled) busy.remove(id);
         }
     }
 

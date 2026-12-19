@@ -9,6 +9,11 @@ public interface ManagedCapacitor extends EnergyNetComponent {
 
     long deposit(SlimefunBlockData block, long offered);
 
+    /** Opt-in only. A read-only readiness check for an immediately consumed pulse. */
+    default boolean acceptsPulse(SlimefunBlockData block) {
+        return false;
+    }
+
     /**
      * The charge currently held, as shown by the energy regulator. Must not change any state.
      * Defaults to the standard {@code energy-charge} value.

@@ -20,9 +20,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongConsumer;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
@@ -43,6 +46,9 @@ import org.bukkit.block.Block;
 public class EnergyNet extends Network implements HologramOwner {
 
     private static final int RANGE = 6;
+    private final ReentrantLock settlement = new ReentrantLock();
+    private boolean settled;
+    private int lastSettlement;
 
     private final Map<Location, EnergyNetProvider> generators = new HashMap<>();
     private final Map<Location, EnergyNetComponent> capacitors = new HashMap<>();
@@ -142,6 +148,16 @@ public class EnergyNet extends Network implements HologramOwner {
     }
 
     public void tick(@Nonnull Block b, SlimefunBlockData blockData) {
+        settlement.lock();
+        try {
+            settled = false;
+            settleNetwork(b, blockData);
+        } finally {
+            settlement.unlock();
+        }
+    }
+
+    private void settleNetwork(@Nonnull Block b, SlimefunBlockData blockData) {
         AtomicLong timestamp = new AtomicLong(Slimefun.getProfiler().newEntry());
         try {
             if (!regulator.equals(b.getLocation())) {
@@ -217,12 +233,108 @@ public class EnergyNet extends Network implements HologramOwner {
                 }
                 storeRemainingEnergy(remainingEnergy);
                 updateHologram(blockData, regulatorSupply(supply, managedStored, withdrawn), demand);
+                lastSettlement = Bukkit.getCurrentTick();
+                settled = true;
             }
         } finally {
             // We have subtracted the timings from Generators, so they do not show up twice.
             Slimefun.getProfiler()
                     .closeEntry(b.getLocation(), SlimefunItems.ENERGY_REGULATOR.getItem(), timestamp.get());
         }
+    }
+
+    /**
+     * Deliver a non-storable pulse on the server thread, only to actual room left by a recent
+     * settlement. No asynchronous Bukkit access and no waiting for the regulator on the main
+     * thread. The caller supplies a short, reversible prerequisite, invoked at most once after
+     * finding a receiver. If nothing is credited, the caller cancels that prerequisite.
+     * Ordinary generators, network charges and the next settlement never see this pulse twice.
+     */
+    public long supplyOnDemand(
+            @Nonnull Location source,
+            @Nonnull EnergyNetProvider provider,
+            long offered,
+            @Nonnull BooleanSupplier prepare) {
+        if (!Bukkit.isPrimaryThread() || offered <= 0 || settlement.isHeldByCurrentThread() || !settlement.tryLock())
+            return 0;
+        try {
+            if (!settled
+                    || generators.get(source) != provider
+                    || Bukkit.getCurrentTick() - lastSettlement
+                            > 2 * Slimefun.getTickerTask().getTickRate()
+                    || !attached(regulator)
+                    || !attached(source)) return 0;
+            var machine = StorageCacheUtils.getDataContainer(source);
+            var controller = StorageCacheUtils.getDataContainer(regulator);
+            if (machine == null
+                    || !machine.isDataLoaded()
+                    || machine.isPendingRemove()
+                    || SlimefunItem.getById(machine.getSfId()) != provider
+                    || controller == null
+                    || !controller.isDataLoaded()
+                    || controller.isPendingRemove()
+                    || !"ENERGY_REGULATOR".equals(controller.getSfId())) return 0;
+
+            long accepted = 0;
+            boolean prepared = false;
+            for (var targets : java.util.List.of(consumers, capacitors)) {
+                for (var entry : targets.entrySet()) {
+                    if (accepted == offered) return accepted;
+                    Location loc = entry.getKey();
+                    if (!loc.isChunkLoaded()) continue;
+                    EnergyNetComponent sink = entry.getValue();
+                    var data = StorageCacheUtils.getDataContainer(loc);
+                    if (data == null
+                            || !data.isDataLoaded()
+                            || data.isPendingRemove()
+                            || SlimefunItem.getById(data.getSfId()) != sink) continue;
+                    try {
+                        synchronized (data) {
+                            if (data.isPendingRemove() || !data.isDataLoaded()) continue;
+                            long before =
+                                    sink instanceof ManagedCapacitor bank && data instanceof SlimefunBlockData block
+                                            ? bank.storedCharge(block)
+                                            : sink.getChargeLong(loc);
+                            if (before < 0) continue;
+                            long space = sink.getCapacityLong(loc) - before;
+                            if (space <= 0) continue;
+                            if (sink instanceof ManagedCapacitor bank
+                                    && (!(data instanceof SlimefunBlockData block) || !bank.acceptsPulse(block)))
+                                continue;
+                            // Only check live network membership and the physical receiver when
+                            // positive capacity was found. Never load a chunk to settle a pulse.
+                            if (!attached(loc)) continue;
+                            if (!prepared) {
+                                if (!prepare.getAsBoolean()) return 0;
+                                prepared = true;
+                            }
+                            long amount = Math.min(offered - accepted, space);
+                            if (sink instanceof ManagedCapacitor bank) {
+                                accepted += bank.deposit((SlimefunBlockData) data, amount);
+                            } else {
+                                sink.setCharge(loc, before + amount);
+                                accepted += Math.clamp(sink.getChargeLong(loc) - before, 0L, amount);
+                            }
+                        }
+                    } catch (RuntimeException | LinkageError e) {
+                        Slimefun.logger().log(java.util.logging.Level.WARNING, "Demand transfer failed", e);
+                        return accepted;
+                    }
+                }
+            }
+            return accepted;
+        } finally {
+            settlement.unlock();
+        }
+    }
+
+    private boolean attached(Location loc) {
+        return loc.isChunkLoaded()
+                && !loc.getBlock().getType().isAir()
+                && Slimefun.getNetworkManager()
+                                .getNetworkFromLocation(loc, EnergyNet.class)
+                                .orElse(null)
+                        == this;
     }
 
     private void storeRemainingEnergy(long remainingEnergy) {

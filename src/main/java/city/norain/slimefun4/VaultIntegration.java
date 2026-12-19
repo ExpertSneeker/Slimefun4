@@ -47,6 +47,13 @@ public class VaultIntegration {
         econ.withdrawPlayer(p, withdraw);
     }
 
+    public static boolean tryWithdraw(OfflinePlayer p, double cost) {
+        if (econ == null || !Double.isFinite(cost) || cost < 0) return false;
+        if (cost == 0) return true;
+        var result = econ.withdrawPlayer(p, cost);
+        return result != null && result.transactionSuccess();
+    }
+
     public static boolean isEnabled() {
         return econ != null && Slimefun.getConfigManager().isUseMoneyUnlock();
     }

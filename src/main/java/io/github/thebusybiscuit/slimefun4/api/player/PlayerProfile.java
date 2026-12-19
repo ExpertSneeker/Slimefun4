@@ -9,6 +9,7 @@ import io.github.thebusybiscuit.slimefun4.api.events.AsyncProfileLoadEvent;
 import io.github.thebusybiscuit.slimefun4.api.gps.Waypoint;
 import io.github.thebusybiscuit.slimefun4.api.items.HashedArmorpiece;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemState;
+import io.github.thebusybiscuit.slimefun4.api.researches.GroupedResearch;
 import io.github.thebusybiscuit.slimefun4.api.researches.Research;
 import io.github.thebusybiscuit.slimefun4.core.attributes.ProtectionType;
 import io.github.thebusybiscuit.slimefun4.core.attributes.ProtectiveArmor;
@@ -188,6 +189,20 @@ public class PlayerProfile {
             researches.add(research);
         } else {
             researches.remove(research);
+            if (research instanceof GroupedResearch group) {
+                // A deliberate revocation must survive a reconnect. Preserve a previously shared
+                // entitlement under its own canonical key before removing the retired key.
+                var store = Slimefun.getDatabaseManager().getProfileDataController();
+                for (var key : group.legacyKeys()) {
+                    for (var other : researches) {
+                        if (other instanceof GroupedResearch sibling
+                                && sibling.legacyKeys().contains(key)) {
+                            store.setResearch(owner.toString(), sibling.getKey(), true);
+                        }
+                    }
+                    store.setResearch(owner.toString(), key, false);
+                }
+            }
         }
 
         Slimefun.getDatabaseManager()

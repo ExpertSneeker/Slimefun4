@@ -10,6 +10,7 @@ import com.xzavier0722.mc.plugin.slimefun4.storage.util.DataUtils;
 import io.github.thebusybiscuit.slimefun4.api.events.AsyncProfileLoadEvent;
 import io.github.thebusybiscuit.slimefun4.api.player.PlayerBackpack;
 import io.github.thebusybiscuit.slimefun4.api.player.PlayerProfile;
+import io.github.thebusybiscuit.slimefun4.api.researches.GroupedResearch;
 import io.github.thebusybiscuit.slimefun4.api.researches.Research;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import java.util.Collections;
@@ -103,7 +104,15 @@ public class ProfileDataController extends ADataController {
         var bNum = result.get(0).getInt(FieldKey.BACKPACK_NUMBER);
 
         var researches = new HashSet<Research>();
-        getUnlockedResearchKeys(uuid).forEach(rKey -> Research.getResearch(rKey).ifPresent(researches::add));
+        var known = getUnlockedResearchKeys(uuid);
+        if (!known.isEmpty()) {
+            for (var study : Slimefun.getRegistry().getResearches()) {
+                if (known.contains(study.getKey())
+                        || (study instanceof GroupedResearch group && group.inheritedFrom(known))) {
+                    researches.add(study);
+                }
+            }
+        }
 
         re = new PlayerProfile(p, bNum, researches);
         re = registerProfile(re, uid);
