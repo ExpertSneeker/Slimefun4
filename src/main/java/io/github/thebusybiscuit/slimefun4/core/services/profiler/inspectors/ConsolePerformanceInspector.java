@@ -2,6 +2,7 @@ package io.github.thebusybiscuit.slimefun4.core.services.profiler.inspectors;
 
 import io.github.thebusybiscuit.slimefun4.core.services.profiler.PerformanceInspector;
 import io.github.thebusybiscuit.slimefun4.core.services.profiler.SummaryOrderType;
+import java.util.function.BooleanSupplier;
 import javax.annotation.Nonnull;
 import javax.annotation.ParametersAreNonnullByDefault;
 import org.apache.commons.lang.Validate;
@@ -17,6 +18,28 @@ import org.bukkit.command.ConsoleCommandSender;
  *
  */
 public class ConsolePerformanceInspector implements PerformanceInspector {
+
+    // Only the synchronous console dispatch may claim a ticket. No global "next report" state.
+    private static final ThreadLocal<String> NEXT_RECEIPT = new ThreadLocal<>();
+    private final String receipt;
+
+    public static boolean withReceiptV2(String id, BooleanSupplier nativeDispatch) {
+        if (id == null || !id.matches("[a-z0-9]{6,18}") || NEXT_RECEIPT.get() != null) {
+            throw new IllegalArgumentException("Invalid or nested console timings request");
+        }
+        NEXT_RECEIPT.set(id);
+        try {
+            return nativeDispatch.getAsBoolean() && NEXT_RECEIPT.get() == null;
+        } finally {
+            NEXT_RECEIPT.remove();
+        }
+    }
+
+    public boolean receipt(String state) {
+        if (receipt == null) return false;
+        sendMessage("SFT2 id=" + receipt + " state=" + state);
+        return true;
+    }
 
     /**
      * Our reference to the actual underlying {@link CommandSender}.
@@ -51,6 +74,10 @@ public class ConsolePerformanceInspector implements PerformanceInspector {
         this.console = console;
         this.verbose = verbose;
         this.orderType = orderType;
+        this.receipt = console instanceof ConsoleCommandSender && !verbose && orderType == SummaryOrderType.HIGHEST
+                ? NEXT_RECEIPT.get()
+                : null;
+        if (receipt != null) NEXT_RECEIPT.remove();
     }
 
     /**

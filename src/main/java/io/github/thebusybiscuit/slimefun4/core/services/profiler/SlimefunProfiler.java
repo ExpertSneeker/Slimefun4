@@ -5,18 +5,18 @@ import city.norain.slimefun4.utils.StringUtil;
 import com.google.common.util.concurrent.AtomicDouble;
 import io.github.thebusybiscuit.slimefun4.api.SlimefunAddon;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
+import io.github.thebusybiscuit.slimefun4.core.services.profiler.inspectors.ConsolePerformanceInspector;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import io.github.thebusybiscuit.slimefun4.implementation.tasks.TickerTask;
 import io.github.thebusybiscuit.slimefun4.utils.NumberUtils;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
+import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -25,7 +25,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 import javax.annotation.Nonnull;
-import lombok.Getter;
 import org.apache.commons.lang.Validate;
 import org.bukkit.Chunk;
 import org.bukkit.Location;
@@ -73,24 +72,71 @@ public class SlimefunProfiler {
      */
     private final PerformanceRating[] performanceRatings = PerformanceRating.values();
 
-    /**
-     * This boolean marks whether we are currently profiling or not.
-     */
-    @Getter
-    private volatile boolean isProfiling = false;
+    // A generation owns the map, all reservations and the completion signal. Never reuse it.
+    private static final class Frame {
+        final long began = System.nanoTime();
+        final Map<ProfiledBlock, Long> timings;
+        // One reference belongs to start()/stop(). A sync handoff may outlive stop().
+        final AtomicInteger queued = new AtomicInteger(1);
+        volatile boolean expired;
+        volatile boolean workerFailed;
+        final CompletableFuture<Void> drained = new CompletableFuture<>();
+        volatile boolean collecting;
 
-    /**
-     * This {@link AtomicInteger} holds the amount of blocks that still need to be
-     * profiled.
-     */
-    private final AtomicInteger queued = new AtomicInteger(0);
+        Frame(boolean collecting, int size) {
+            this.collecting = collecting;
+            this.timings = new ConcurrentHashMap<>(Math.min(131072, Math.max(16, size)));
+        }
 
+        boolean acquire(int amount) {
+            if (!collecting) return false;
+            queued.addAndGet(amount);
+            if (collecting) return true;
+            release(amount);
+            return false;
+        }
+
+        void release(int amount) {
+            int left = queued.addAndGet(-amount);
+            if (left < 0 || (left == 0 && collecting)) {
+                drained.completeExceptionally(new IllegalStateException("Unpaired profiler submission"));
+            } else if (left == 0) {
+                drained.complete(null);
+            }
+        }
+    }
+
+    private final Frame inactive = new Frame(false, 0);
+    private volatile Frame current = inactive;
+    // A task may still be queued when the dispatcher's get(timeout) returns.
+    // Nested generator and cargo calls must never inherit the next generation.
+    private final ThreadLocal<Frame> dispatched = new ThreadLocal<>();
     private final List<SlimefunPoolExecutor> threadPools = new CopyOnWriteArrayList<>();
+    private volatile long totalElapsedTime;
+    private long latestStarted;
+    private final List<PerformanceInspector> requests = new ArrayList<>();
 
-    private long totalElapsedTime;
+    public boolean isProfiling() {
+        Frame frame = dispatched.get();
+        return frame == null ? current.collecting : frame != inactive && !frame.expired && !frame.drained.isDone();
+    }
 
-    private final Map<ProfiledBlock, Long> timings = new ConcurrentHashMap<>();
-    private final Queue<PerformanceInspector> requests = new ConcurrentLinkedQueue<>();
+    private Frame context() {
+        Frame frame = dispatched.get();
+        return frame == null ? current : frame;
+    }
+
+    private Frame acquireEntries(int amount) {
+        Frame frame = dispatched.get();
+        if (frame == null) {
+            frame = current;
+            return frame.acquire(amount) ? frame : null;
+        }
+        if (frame == inactive || frame.expired || frame.drained.isDone()) return null;
+        // The caller holds its parent reservation until the callback returns.
+        frame.queued.addAndGet(amount);
+        return frame;
+    }
 
     private final AtomicLong totalMsTicked = new AtomicLong();
     private final AtomicInteger ticksPassed = new AtomicInteger();
@@ -111,10 +157,9 @@ public class SlimefunProfiler {
     /**
      * This method starts the profiling, data from previous runs will be cleared.
      */
-    public void start() {
-        isProfiling = true;
-        queued.set(0);
-        timings.clear();
+    public synchronized void start() {
+        current.collecting = false;
+        current = new Frame(true, current.timings.size());
     }
 
     /**
@@ -123,12 +168,7 @@ public class SlimefunProfiler {
      * @return A timestamp, best fed back into {@link #closeEntry(Location, SlimefunItem, long)}
      */
     public long newEntry() {
-        if (!isProfiling) {
-            return 0;
-        }
-
-        queued.incrementAndGet();
-        return System.nanoTime();
+        return acquireEntries(1) == null ? 0 : System.nanoTime();
     }
 
     /**
@@ -141,8 +181,110 @@ public class SlimefunProfiler {
      * @param amount The amount of entries that should be scheduled. Can be negative
      */
     public void scheduleEntries(int amount) {
-        if (isProfiling) {
-            queued.getAndAdd(amount);
+        if (amount > 0) {
+            acquireEntries(amount);
+        } else if (amount < 0) {
+            Frame frame = context();
+            if (frame.collecting || (frame != inactive && frame == dispatched.get())) frame.release(-amount);
+        }
+    }
+
+    /** Discard a skipped generator without creating a fake machine timing. */
+    public void discardEntry(long timestamp) {
+        Frame frame = context();
+        if (frame != inactive && timestamp != 0 && timestamp - frame.began >= 0) {
+            frame.release(1);
+        }
+    }
+
+    /** A dispatch owns one reservation until it either runs or is cancelled. */
+    public Reservation reserveEntry() {
+        return reserveEntry(true);
+    }
+
+    public Reservation reserveEntry(boolean enabled) {
+        return new Reservation(enabled ? acquireEntries(1) : null);
+    }
+
+    public final class Reservation implements AutoCloseable {
+        private final Frame owner;
+        private int remaining;
+
+        private Reservation(Frame frame) {
+            owner = frame;
+            remaining = owner == null ? 0 : 1;
+        }
+
+        public Runnable bind(Runnable action) {
+            return () -> {
+                Frame previous = dispatched.get();
+                dispatched.set(owner == null ? inactive : owner);
+                try {
+                    action.run();
+                } finally {
+                    if (previous == null) dispatched.remove();
+                    else dispatched.set(previous);
+                }
+            };
+        }
+
+        /** Invalidate the report, never cancel or resubmit a machine operation. */
+        public void invalidate(Throwable failure) {
+            if (owner != null) owner.drained.completeExceptionally(failure);
+        }
+
+        /** Count the actual late callback, not just the dispatcher's timeout. Never block its worker. */
+        public void expireDispatch(CompletableFuture<?> completion) {
+            if (owner == null) return;
+            owner.expired = true;
+            owner.queued.incrementAndGet();
+            completion.whenComplete((ignored, failure) -> {
+                if (failure != null) owner.drained.completeExceptionally(failure);
+                owner.release(1);
+            });
+        }
+
+        /** Preserve a normally reported machine error, but never certify a mixed failure as safe. */
+        public void workerFailed() {
+            if (owner != null) owner.workerFailed = true;
+        }
+
+        /** The scheduler can reject work or return null while disabling the plugin. */
+        public void runSync(Runnable action) {
+            try {
+                if (Slimefun.runSync(bind(() -> {
+                            try (this) {
+                                action.run();
+                            }
+                        }))
+                        == null) close();
+            } catch (RuntimeException | Error ex) {
+                invalidate(ex);
+                close();
+                throw ex;
+            }
+        }
+
+        /** Called on the consuming thread after the cargo event has finalized the inputs. */
+        public void add(int amount) {
+            if (remaining > 0 && amount > 0) {
+                owner.queued.addAndGet(amount);
+                remaining += amount;
+            }
+        }
+
+        public long closeEntry(@Nonnull Location location, @Nonnull SlimefunItem item, long timestamp) {
+            if (remaining == 0 || timestamp == 0) return 0;
+            remaining--;
+            return submit(owner, location, item, timestamp);
+        }
+
+        @Override
+        public void close() {
+            if (remaining > 0) {
+                owner.release(remaining);
+                remaining = 0;
+            }
         }
     }
 
@@ -163,31 +305,66 @@ public class SlimefunProfiler {
             return 0;
         }
 
-        long elapsedTime = System.nanoTime() - timestamp;
-
-        executor.execute(() -> {
-            ProfiledBlock block = new ProfiledBlock(l, item);
-
-            // Merge (if we have multiple samples for whatever reason)
-            timings.merge(block, elapsedTime, Long::sum);
-            queued.decrementAndGet();
-        });
-
-        return elapsedTime;
+        Frame frame = context();
+        // Legacy start/close pairs cannot be charged to a later generation.
+        if (frame == inactive || timestamp - frame.began < 0 || (!frame.collecting && frame.queued.get() <= 0)) {
+            return System.nanoTime() - timestamp;
+        }
+        return submit(frame, l, item, timestamp);
     }
 
-    /**
-     * This stops the profiling.
-     */
-    public void stop() {
-        isProfiling = false;
+    private long submit(Frame owner, Location location, SlimefunItem item, long timestamp) {
+        long elapsed = System.nanoTime() - timestamp;
+        executor.execute(() -> {
+            try {
+                owner.timings.merge(new ProfiledBlock(location, item), elapsed, Long::sum);
+            } catch (RuntimeException | LinkageError ex) {
+                owner.drained.completeExceptionally(ex);
+                throw ex;
+            } finally {
+                owner.release(1);
+            }
+        });
+        return elapsed;
+    }
 
-        if (Slimefun.instance() == null || !Slimefun.instance().isEnabled()) {
-            // Slimefun has been disabled
-            return;
-        }
+    /** Seal this generation. Never sleep a profiler worker while waiting for the other worker. */
+    public synchronized void stop() {
+        Frame frame = current;
+        if (!frame.collecting) return;
+        frame.collecting = false;
+        frame.release(1);
+        if (Slimefun.instance() == null || !Slimefun.instance().isEnabled()) return;
 
-        executor.execute(this::finishReport);
+        // A request arriving after stop belongs to the next report, even if this one is still draining.
+        List<PerformanceInspector> recipients = List.copyOf(requests);
+        requests.clear();
+        frame.drained
+                .orTimeout(4, TimeUnit.SECONDS)
+                .whenCompleteAsync(
+                        (ignored, failure) -> {
+                            if (failure != null || frame.queued.get() != 0 || frame.expired) {
+                                boolean sealedExpiry = failure == null
+                                        && frame.expired
+                                        && !frame.workerFailed
+                                        && frame.queued.get() == 0;
+                                for (PerformanceInspector inspector : recipients) {
+                                    if (sealedExpiry
+                                            && inspector instanceof ConsolePerformanceInspector console
+                                            && console.receipt("expired")) continue;
+                                    inspector.sendMessage(
+                                            "Your timings report has timed out or is inconsistent, pending samples: "
+                                                    + frame.queued.get());
+                                }
+                                return;
+                            }
+                            try {
+                                finishReport(frame, recipients);
+                            } catch (RuntimeException | LinkageError ex) {
+                                Slimefun.logger().log(Level.WARNING, "Could not format profiler report", ex);
+                            }
+                        },
+                        executor);
     }
 
     public void registerPool(SlimefunPoolExecutor executor) {
@@ -201,64 +378,25 @@ public class SlimefunProfiler {
         threadPools.add(executor);
     }
 
-    private void finishReport() {
-        // We will only wait for a maximum of this many 1ms sleeps
-        int iterations = 4000;
-
-        // Wait for all timing results to come in
-        while (!isProfiling && queued.get() > 0) {
-            try {
-                /*
-                 * Since we got more than one Thread in our pool,
-                 * blocking this one is (hopefully) completely fine
-                 */
-                Thread.sleep(1);
-                iterations--;
-
-                // If we waited for too long, then we should just abort
-                if (iterations <= 0) {
-                    Iterator<PerformanceInspector> iterator = requests.iterator();
-
-                    while (iterator.hasNext()) {
-                        iterator.next()
-                                .sendMessage("Your timings report has timed out, we were still waiting for "
-                                        + queued.get() + " samples to be collected :/");
-                        iterator.remove();
-                    }
-
-                    return;
-                }
-            } catch (InterruptedException e) {
-                Slimefun.logger().log(Level.SEVERE, "A Profiler Thread was interrupted", e);
-                Thread.currentThread().interrupt();
+    private void finishReport(Frame frame, List<PerformanceInspector> recipients) {
+        long total = frame.timings.values().stream().mapToLong(Long::longValue).sum();
+        synchronized (this) {
+            if (latestStarted == 0 || frame.began - latestStarted >= 0) {
+                latestStarted = frame.began;
+                totalElapsedTime = total;
+                averageTimingsPerMachine.set(frame.timings.isEmpty() ? 0 : (double) total / frame.timings.size());
             }
         }
-
-        if (isProfiling && queued.get() > 0) {
-            // Looks like the next profiling has already started, abort!
-            return;
-        }
-
-        totalElapsedTime = timings.values().stream().mapToLong(Long::longValue).sum();
-
-        averageTimingsPerMachine.getAndSet(
-                timings.values().stream().mapToLong(Long::longValue).average().orElse(0));
-
-        /*
-         * We log how many milliseconds have been ticked, and how many ticks have passed
-         * This is so when bStats requests the average timings, they're super quick to figure out
-         */
-        totalMsTicked.addAndGet(TimeUnit.NANOSECONDS.toMillis(totalElapsedTime));
-        totalNsTicked.addAndGet(totalElapsedTime);
+        totalMsTicked.addAndGet(TimeUnit.NANOSECONDS.toMillis(total));
+        totalNsTicked.addAndGet(total);
         ticksPassed.incrementAndGet();
 
-        if (!requests.isEmpty()) {
-            PerformanceSummary summary = new PerformanceSummary(this, totalElapsedTime, timings.size());
-            Iterator<PerformanceInspector> iterator = requests.iterator();
-
-            while (iterator.hasNext()) {
-                summary.send(iterator.next());
-                iterator.remove();
+        if (!recipients.isEmpty()) {
+            PerformanceSummary summary = new PerformanceSummary(this, total, frame.timings);
+            for (PerformanceInspector inspector : recipients) {
+                if (inspector instanceof ConsolePerformanceInspector console) console.receipt("open");
+                summary.send(inspector);
+                if (inspector instanceof ConsolePerformanceInspector console) console.receipt("done");
             }
         }
     }
@@ -269,7 +407,7 @@ public class SlimefunProfiler {
      *
      * @param inspector The {@link PerformanceInspector} who shall receive this summary.
      */
-    public void requestSummary(@Nonnull PerformanceInspector inspector) {
+    public synchronized void requestSummary(@Nonnull PerformanceInspector inspector) {
         Validate.notNull(inspector, "Cannot request a summary for null");
 
         requests.add(inspector);
@@ -279,7 +417,7 @@ public class SlimefunProfiler {
     protected Map<String, Long> getByItem() {
         Map<String, Long> map = new HashMap<>();
 
-        for (Map.Entry<ProfiledBlock, Long> entry : timings.entrySet()) {
+        for (Map.Entry<ProfiledBlock, Long> entry : current.timings.entrySet()) {
             map.merge(entry.getKey().getId(), entry.getValue(), Long::sum);
         }
 
@@ -290,7 +428,7 @@ public class SlimefunProfiler {
     protected Map<String, Long> getByPlugin() {
         Map<String, Long> map = new HashMap<>();
 
-        for (Map.Entry<ProfiledBlock, Long> entry : timings.entrySet()) {
+        for (Map.Entry<ProfiledBlock, Long> entry : current.timings.entrySet()) {
             map.merge(entry.getKey().getAddon().getName(), entry.getValue(), Long::sum);
         }
 
@@ -301,7 +439,7 @@ public class SlimefunProfiler {
     protected Map<String, Long> getByChunk() {
         Map<String, Long> map = new HashMap<>();
 
-        for (Map.Entry<ProfiledBlock, Long> entry : timings.entrySet()) {
+        for (Map.Entry<ProfiledBlock, Long> entry : current.timings.entrySet()) {
             ProfiledBlock block = entry.getKey();
             String world = block.getWorld().getName();
             int x = block.getChunkX();
@@ -317,7 +455,7 @@ public class SlimefunProfiler {
         Validate.notNull(chunk, "The chunk cannot be null!");
         int blocks = 0;
 
-        for (ProfiledBlock block : timings.keySet()) {
+        for (ProfiledBlock block : current.timings.keySet()) {
             String world = block.getWorld().getName();
             int x = block.getChunkX();
             int z = block.getChunkZ();
@@ -334,7 +472,7 @@ public class SlimefunProfiler {
         Validate.notNull(id, "The id cannot be null!");
         int blocks = 0;
 
-        for (ProfiledBlock block : timings.keySet()) {
+        for (ProfiledBlock block : current.timings.keySet()) {
             if (block.getId().equals(id)) {
                 blocks++;
             }
@@ -347,7 +485,7 @@ public class SlimefunProfiler {
         Validate.notNull(pluginName, "The Plugin name cannot be null!");
         int blocks = 0;
 
-        for (ProfiledBlock block : timings.keySet()) {
+        for (ProfiledBlock block : current.timings.keySet()) {
             if (block.getAddon().getName().equals(pluginName)) {
                 blocks++;
             }
@@ -357,7 +495,11 @@ public class SlimefunProfiler {
     }
 
     protected float getPercentageOfTick() {
-        float millis = totalElapsedTime / 1000000.0F;
+        return percentageOf(totalElapsedTime);
+    }
+
+    static float percentageOf(long nanos) {
+        float millis = nanos / 1000000.0F;
         float fraction = (millis * 100.0F) / MAX_TICK_DURATION;
 
         return Math.round((fraction * 100.0F) / 100.0F);
@@ -370,7 +512,10 @@ public class SlimefunProfiler {
      */
     @Nonnull
     public PerformanceRating getPerformance() {
-        float percentage = getPercentageOfTick();
+        return ratingOf(getPercentageOfTick());
+    }
+
+    PerformanceRating ratingOf(float percentage) {
 
         for (PerformanceRating rating : performanceRatings) {
             if (rating.test(percentage)) {
@@ -400,13 +545,13 @@ public class SlimefunProfiler {
     public boolean hasTimings(@Nonnull Block b) {
         Validate.notNull(b, "Cannot get timings for a null Block");
 
-        return timings.containsKey(new ProfiledBlock(b));
+        return current.timings.containsKey(new ProfiledBlock(b));
     }
 
     public String getTime(@Nonnull Block b) {
         Validate.notNull(b, "Cannot get timings for a null Block");
 
-        long time = timings.getOrDefault(new ProfiledBlock(b), 0L);
+        long time = current.timings.getOrDefault(new ProfiledBlock(b), 0L);
         return NumberUtils.getAsMillis(time);
     }
 

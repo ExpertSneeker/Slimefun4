@@ -345,12 +345,14 @@ public class EnergyNet extends Network implements HologramOwner {
             try {
                 var data = StorageCacheUtils.getDataContainer(loc);
                 if (data == null || data.isPendingRemove()) {
+                    Slimefun.getProfiler().discardEntry(timestamp);
                     continue;
                 }
 
                 if (!item.getId().equals(data.getSfId())) {
                     var newItem = SlimefunItem.getById(data.getSfId());
                     if (!(newItem instanceof EnergyNetProvider newProvider)) {
+                        Slimefun.getProfiler().discardEntry(timestamp);
                         continue;
                     }
                     generators.put(loc, newProvider);
@@ -359,6 +361,7 @@ public class EnergyNet extends Network implements HologramOwner {
 
                 if (!data.isDataLoaded()) {
                     StorageCacheUtils.requestLoad(data);
+                    Slimefun.getProfiler().discardEntry(timestamp);
                     continue;
                 }
 

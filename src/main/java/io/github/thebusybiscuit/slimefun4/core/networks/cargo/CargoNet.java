@@ -158,7 +158,8 @@ public class CargoNet extends AbstractItemNetwork implements HologramOwner {
                 display();
             }
 
-            Slimefun.runSync(() -> {
+            var reservation = Slimefun.getProfiler().reserveEntry();
+            reservation.runSync(() -> {
                 if (blockData.isPendingRemove()) {
                     return;
                 }
@@ -169,8 +170,8 @@ public class CargoNet extends AbstractItemNetwork implements HologramOwner {
                     return;
                 }
 
-                Slimefun.getProfiler().scheduleEntries(inputs.size() + 1);
-                new CargoNetworkTask(this, inputs, outputs).run();
+                reservation.add(inputs.size());
+                new CargoNetworkTask(this, inputs, outputs, reservation).run();
             });
         }
     }

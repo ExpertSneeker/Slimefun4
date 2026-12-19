@@ -29,7 +29,7 @@ public enum SummaryOrderType {
     AVERAGE;
 
     @ParametersAreNonnullByDefault
-    List<Map.Entry<String, Long>> sort(SlimefunProfiler profiler, Set<Map.Entry<String, Long>> entrySet) {
+    List<Map.Entry<String, Long>> sort(Map<String, Integer> itemCounts, Set<Map.Entry<String, Long>> entrySet) {
         switch (this) {
             case HIGHEST:
                 return entrySet.stream()
@@ -42,7 +42,7 @@ public enum SummaryOrderType {
             default:
                 final Map<String, Long> map = new HashMap<>();
                 for (Map.Entry<String, Long> entry : entrySet) {
-                    int count = profiler.getBlocksOfId(entry.getKey());
+                    int count = itemCounts.getOrDefault(entry.getKey(), 0);
                     long avg = count > 0 ? entry.getValue() / count : entry.getValue();
 
                     map.put(entry.getKey(), avg);

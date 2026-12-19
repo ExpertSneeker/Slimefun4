@@ -4,6 +4,7 @@ import io.github.bakedlibs.dough.common.ChatColors;
 import io.github.thebusybiscuit.slimefun4.core.services.profiler.inspectors.PlayerPerformanceInspector;
 import io.github.thebusybiscuit.slimefun4.utils.ChatUtils;
 import io.github.thebusybiscuit.slimefun4.utils.NumberUtils;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -31,21 +32,33 @@ class PerformanceSummary {
     private final float percentage;
     private final int tickRate;
 
-    private final Map<String, Long> chunks;
-    private final Map<String, Long> plugins;
-    private final Map<String, Long> items;
+    // All six maps are filled once from the same completed generation, never from the live profiler.
+    private final Map<String, Long> chunks = new HashMap<>();
+    private final Map<String, Long> plugins = new HashMap<>();
+    private final Map<String, Long> items = new HashMap<>();
+    private final Map<String, Integer> chunkCounts = new HashMap<>();
+    private final Map<String, Integer> pluginCounts = new HashMap<>();
+    private final Map<String, Integer> itemCounts = new HashMap<>();
 
-    PerformanceSummary(@Nonnull SlimefunProfiler profiler, long totalElapsedTime, int totalTickedBlocks) {
+    PerformanceSummary(@Nonnull SlimefunProfiler profiler, long totalElapsedTime, Map<ProfiledBlock, Long> samples) {
         this.profiler = profiler;
-        this.rating = profiler.getPerformance();
-        this.percentage = profiler.getPercentageOfTick();
+        this.percentage = SlimefunProfiler.percentageOf(totalElapsedTime);
+        this.rating = profiler.ratingOf(percentage);
         this.totalElapsedTime = totalElapsedTime;
-        this.totalTickedBlocks = totalTickedBlocks;
+        this.totalTickedBlocks = samples.size();
         this.tickRate = profiler.getTickRate();
 
-        chunks = profiler.getByChunk();
-        plugins = profiler.getByPlugin();
-        items = profiler.getByItem();
+        samples.forEach((block, nanos) -> {
+            String chunk = block.getWorld().getName() + " (" + block.getChunkX() + ',' + block.getChunkZ() + ')';
+            String plugin = block.getAddon().getName();
+            String item = block.getId();
+            chunks.merge(chunk, nanos, Long::sum);
+            plugins.merge(plugin, nanos, Long::sum);
+            items.merge(item, nanos, Long::sum);
+            chunkCounts.merge(chunk, 1, Integer::sum);
+            pluginCounts.merge(plugin, 1, Integer::sum);
+            itemCounts.merge(item, 1, Integer::sum);
+        });
     }
 
     public void send(@Nonnull PerformanceInspector sender) {
@@ -64,7 +77,7 @@ class PerformanceSummary {
         sender.sendMessage("");
 
         summarizeTimings(totalTickedBlocks, "block", sender, items, entry -> {
-            int count = profiler.getBlocksOfId(entry.getKey());
+            int count = itemCounts.get(entry.getKey());
             String time = NumberUtils.getAsMillis(entry.getValue());
             String message = entry.getKey() + " - " + count + "x (%s)";
 
@@ -82,14 +95,14 @@ class PerformanceSummary {
         });
 
         summarizeTimings(chunks.size(), "chunk", sender, chunks, entry -> {
-            int count = profiler.getBlocksInChunk(entry.getKey());
+            int count = chunkCounts.get(entry.getKey());
             String time = NumberUtils.getAsMillis(entry.getValue());
 
             return entry.getKey() + " - " + count + " block" + (count != 1 ? 's' : "") + " (" + time + ")";
         });
 
         summarizeTimings(plugins.size(), "plugin", sender, plugins, entry -> {
-            int count = profiler.getBlocksFromPlugin(entry.getKey());
+            int count = pluginCounts.get(entry.getKey());
             String time = NumberUtils.getAsMillis(entry.getValue());
 
             return entry.getKey() + " - " + count + " block" + (count != 1 ? 's' : "") + " (" + time + ")";
@@ -109,7 +122,7 @@ class PerformanceSummary {
             Map<String, Long> map,
             Function<Map.Entry<String, Long>, String> formatter) {
         Set<Entry<String, Long>> entrySet = map.entrySet();
-        List<Entry<String, Long>> results = inspector.getOrderType().sort(profiler, entrySet);
+        List<Entry<String, Long>> results = inspector.getOrderType().sort(itemCounts, entrySet);
         String prefix = count + " " + name + (count != 1 ? 's' : "");
 
         if (inspector instanceof PlayerPerformanceInspector playerPerformanceInspector) {

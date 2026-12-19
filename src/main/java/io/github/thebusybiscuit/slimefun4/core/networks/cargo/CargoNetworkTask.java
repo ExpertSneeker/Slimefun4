@@ -6,6 +6,7 @@ import io.github.thebusybiscuit.slimefun4.api.items.ItemSpawnReason;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.virtual.VirtualItemHandler.InventoryContext;
 import io.github.thebusybiscuit.slimefun4.core.networks.NetworkManager;
+import io.github.thebusybiscuit.slimefun4.core.services.profiler.SlimefunProfiler;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import io.github.thebusybiscuit.slimefun4.implementation.SlimefunItems;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
@@ -42,6 +43,7 @@ import org.bukkit.inventory.ItemStack;
  */
 class CargoNetworkTask implements Runnable {
 
+    private final SlimefunProfiler.Reservation reservation;
     private final NetworkManager manager;
     private final CargoNet network;
     private final Map<Location, Inventory> inventories = new HashMap<>();
@@ -50,7 +52,12 @@ class CargoNetworkTask implements Runnable {
     private final Map<Integer, List<Location>> outputs;
 
     @ParametersAreNonnullByDefault
-    CargoNetworkTask(CargoNet network, Map<Location, Integer> inputs, Map<Integer, List<Location>> outputs) {
+    CargoNetworkTask(
+            CargoNet network,
+            Map<Location, Integer> inputs,
+            Map<Integer, List<Location>> outputs,
+            SlimefunProfiler.Reservation reservation) {
+        this.reservation = reservation;
         this.network = network;
         this.manager = Slimefun.getNetworkManager();
 
@@ -76,7 +83,7 @@ class CargoNetworkTask implements Runnable {
                 attachedBlock.ifPresent(block -> routeItems(input, block, entry.getValue(), outputs));
 
                 // This will prevent this timings from showing up for the Cargo Manager
-                timestamp += Slimefun.getProfiler().closeEntry(entry.getKey(), inputNode, nodeTimestamp);
+                timestamp += reservation.closeEntry(entry.getKey(), inputNode, nodeTimestamp);
             }
         } catch (Exception | LinkageError x) {
             Slimefun.logger()
@@ -88,7 +95,7 @@ class CargoNetworkTask implements Runnable {
         }
 
         // Submit a timings report
-        Slimefun.getProfiler().closeEntry(network.getRegulator(), SlimefunItems.CARGO_MANAGER.getItem(), timestamp);
+        reservation.closeEntry(network.getRegulator(), SlimefunItems.CARGO_MANAGER.getItem(), timestamp);
     }
 
     @ParametersAreNonnullByDefault

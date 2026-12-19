@@ -368,33 +368,37 @@ public class TickerTask implements Runnable {
         Location l = entry.location;
         SlimefunItem item = entry.item;
 
+        var reservation = Slimefun.getProfiler().reserveEntry(profiling);
         if (entry.isSync()) {
-            Slimefun.getProfiler().scheduleEntries(1);
-            Slimefun.runSync(() -> {
+            reservation.runSync(() -> {
                 long timestamp = profiling ? System.nanoTime() : 0;
                 try {
                     // Bukkit 自带的 Watchdog 会检测超时，不需要我们处理
                     tickBlock(entry);
                 } catch (Exception | LinkageError x) {
+                    reservation.workerFailed();
                     reportErrors(l, item, x);
                 } finally {
-                    if (profiling) {
-                        Slimefun.getProfiler().closeEntry(l, item, timestamp);
-                    }
+                    reservation.closeEntry(l, item, timestamp);
                 }
             });
         } else {
-            long timestamp = profiling ? Slimefun.getProfiler().newEntry() : 0;
-
-            try {
-                CompletableFuture.runAsync(() -> tickBlock(entry), tickExecutor).get(timeout, timeUnit);
-            } catch (TimeoutException e) {
-                reportTimeout(l, item, timeout, timeUnit, e);
-            } catch (Exception | LinkageError x) {
-                reportErrors(l, item, x);
-            } finally {
-                if (profiling) {
-                    Slimefun.getProfiler().closeEntry(l, item, timestamp);
+            try (reservation) {
+                long timestamp = profiling ? System.nanoTime() : 0;
+                try {
+                    var dispatched = CompletableFuture.runAsync(reservation.bind(() -> tickBlock(entry)), tickExecutor);
+                    try {
+                        dispatched.get(timeout, timeUnit);
+                    } catch (TimeoutException e) {
+                        reservation.expireDispatch(dispatched);
+                        reportTimeout(l, item, timeout, timeUnit, e);
+                    }
+                } catch (Exception | LinkageError x) {
+                    if (x instanceof java.util.concurrent.ExecutionException) reservation.workerFailed();
+                    else reservation.invalidate(x);
+                    reportErrors(l, item, x);
+                } finally {
+                    reservation.closeEntry(l, item, timestamp);
                 }
             }
         }
